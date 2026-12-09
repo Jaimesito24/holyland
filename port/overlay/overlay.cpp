@@ -342,8 +342,9 @@ extern "C" int port_overlay_open(void) {
 extern "C" int port_overlay_holds_input(void) {
     // The layers over the game, top first. The player menu (F1) is over everything, the full map and the extended
     // stats included (the Vulkan presenter draws it after ImGui), and has the input while it is open; under it the
-    // map keeps its own state and has the input back when the menu closes.
-    if (port_player_ui_open())
+    // map keeps its own state and has the input back when the menu closes. The HUD layout editor (F1 → Interface) has
+    // it while it is open, the game held still for it, and while it asks the game to hold.
+    if (port_player_ui_open() || port_player_ui_hud_editing())
         return 1;
     if (!ready)
         return 0; // (no ImGui: the full map is not drawn, and its key alone closes it, through the game's input)

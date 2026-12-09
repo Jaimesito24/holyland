@@ -12,6 +12,9 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#elif defined(__APPLE__)
+#include <mach-o/dyld.h>
+#include <mach-o/loader.h>
 #else
 #include <link.h>
 #endif
@@ -59,6 +62,29 @@ static void find_sections(void) {
         uintptr_t size = section->Misc.VirtualSize;
 
         add_region(start, start + size);
+    }
+}
+#elif defined(__APPLE__)
+/* macOS: the program's segments (__TEXT, __DATA_CONST, __DATA), from its Mach-O load commands; not __PAGEZERO (the
+   unmapped first 4 GB) or __LINKEDIT (the linker's tables) */
+static void find_sections(void) {
+    const struct mach_header_64 *header = (const struct mach_header_64 *)_dyld_get_image_header(0);
+    const struct load_command *command = (const struct load_command *)(header + 1);
+    uintptr_t slide = (uintptr_t)_dyld_get_image_vmaddr_slide(0);
+    uint32_t i;
+
+    for (i = 0; i < header->ncmds; i++) {
+        if (command->cmd == LC_SEGMENT_64) {
+            const struct segment_command_64 *segment = (const struct segment_command_64 *)command;
+
+            if (strncmp(segment->segname, SEG_PAGEZERO, sizeof(segment->segname)) != 0 &&
+                strncmp(segment->segname, SEG_LINKEDIT, sizeof(segment->segname)) != 0) {
+                uintptr_t start = slide + (uintptr_t)segment->vmaddr;
+
+                add_region(start, start + (uintptr_t)segment->vmsize);
+            }
+        }
+        command = (const struct load_command *)((const char *)command + command->cmdsize);
     }
 }
 #else

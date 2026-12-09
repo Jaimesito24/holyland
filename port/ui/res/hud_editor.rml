@@ -1,0 +1,21 @@
+<rml>
+<head>
+	<title>HUD layout</title>
+	<link type="text/rcss" href="hud_editor.rcss"/>
+</head>
+<!-- The HUD layout editor (PLAN 7.13; port/ui/hud_editor.cpp fills every element with an id). Over the whole window,
+     the game held still under it: the HUD area's edge, the grid and the snapping guides (#lines), a box for each piece
+     shown with its name (#boxes), and the panel, which can be dragged anywhere but by its buttons. -->
+<body>
+	<div id="lines"></div>
+	<div id="boxes"></div>
+	<div id="panel">
+		<div id="title">HUD Layout</div>
+		<div id="piece"></div>
+		<div id="size"></div>
+		<div id="buttons"></div>
+		<div id="help">Drag a piece to move it. It snaps to the edges, the middle and the grid. Pieces that are off do not show.</div>
+		<div id="keys"></div>
+	</div>
+</body>
+</rml>

@@ -133,6 +133,7 @@ static void test_data_dir(void) {
     static const char *const given[] = {"HOME=/home/p", "KF4_DATA_DIR=/tmp/run", "XDG_DATA_HOME=/d", NULL};
     static const char *const given_builds[] = {"HOME=/home/p", "KF4_BUILDS_DIR=/b", NULL};
     static const char *const windows[] = {"APPDATA=C:\\U\\R", "LOCALAPPDATA=C:\\U\\L", NULL};
+    static const char *const mac[] = {"HOME=/Users/p", "XDG_DATA_HOME=/d", NULL};
     static const char *const nothing[] = {NULL};
     char tiny[8];
 
@@ -144,6 +145,8 @@ static void test_data_dir(void) {
     check("KF4_DATA_DIR keeps builds with it", resolves(DATA_DIR_POSIX, given, "/tmp/run", "/tmp/run/builds"));
     check("KF4_BUILDS_DIR", resolves(DATA_DIR_POSIX, given_builds, "/home/p/.local/share/holyland", "/b"));
     check("windows", resolves(DATA_DIR_WINDOWS, windows, "C:\\U\\R\\holyland", "C:\\U\\L\\holyland\\builds"));
+    check("macos (XDG's folder not used)", resolves(DATA_DIR_MACOS, mac, "/Users/p/Library/Application Support/holyland",
+                                                  "/Users/p/Library/Application Support/holyland/builds"));
     check("nothing set", resolves(DATA_DIR_POSIX, nothing, "holyland", "holyland/builds"));
     test_env = linux_home;
     check("too long", !data_dir_resolve(DATA_DIR_POSIX, lookup, tiny, sizeof(tiny)));

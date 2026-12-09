@@ -27,6 +27,12 @@
       "cacheVariables": { "CMAKE_C_COMPILER": "clang", "CMAKE_CXX_COMPILER": "clang++", "KF4_FRAME_POINTERS": "ON" }
     },
     {
+      "name": "macos-clang",
+      "displayName": "macOS (Apple Silicon), Apple clang; SDL3 and MoltenVK from Homebrew",
+      "inherits": "base",
+      "cacheVariables": { "CMAKE_C_COMPILER": "clang", "CMAKE_CXX_COMPILER": "clang++", "KF4_FRAME_POINTERS": "ON" }
+    },
+    {
       "name": "release",
       "hidden": true,
       "cacheVariables": { "KF4_FRAME_POINTERS": "OFF", "KF4_LTO": "ON", "KF4_PLAYER_BUILD": "ON" }
@@ -51,6 +57,7 @@
     { "name": "windows-clang", "configurePreset": "windows-clang" },
     { "name": "linux-gcc", "configurePreset": "linux-gcc" },
     { "name": "linux-clang", "configurePreset": "linux-clang" },
+    { "name": "macos-clang", "configurePreset": "macos-clang" },
     { "name": "windows-clang-release", "configurePreset": "windows-clang-release" },
     { "name": "linux-gcc-release", "configurePreset": "linux-gcc-release" },
     { "name": "linux-clang-release", "configurePreset": "linux-clang-release" }

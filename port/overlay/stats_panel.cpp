@@ -25,6 +25,7 @@
 #include "stats_timers.h"
 
 extern "C" {
+#include "port/hud_layout.h"
 #include "port/overlay.h"
 #include "port/platform.h"
 #include "port/settings.h"
@@ -296,16 +297,47 @@ void panel() {
     ImGui::End();
 }
 
-void hit_log() {
+// x, y, width, height: the game's picture in the window's pixels (for the HUD layout)
+void hit_log(int px, int py, int pw, int ph) {
     PortStatsHit hits[LOG_LINES];
     unsigned long long now = port_vblank_count();
     int n = port_stats_hits(hits, LOG_LINES, now > LOG_VBLANKS ? now - LOG_VBLANKS : 0);
+    if (port_hud_editing()) {
+        // the HUD layout editor is open (port/include/port/hud_layout.h): lines to place, the game held
+        const PortStatsHit samples[] = {{PORT_STATS_HIT_DEALT, 24, 51, 75, 0, now, 1},
+                                        {PORT_STATS_HIT_TAKEN, 12, 88, 100, 0, now, 0},
+                                        {PORT_STATS_HIT_DEALT, 51, 0, 75, 1, now, 1}};
+        n = 3;
+        std::memcpy(hits, samples, sizeof(samples));
+    }
     const ImGuiViewport *viewport = ImGui::GetMainViewport();
     ImDrawList *draw = ImGui::GetBackgroundDrawList();
     ImFont *font = ImGui::GetFont();
     float size = viewport->Size.y / 34.0f > 15.0f ? viewport->Size.y / 34.0f : 15.0f;
     float x = viewport->Pos.x + size * 0.8f;
     float y = viewport->Pos.y + viewport->Size.y - size * 1.6f;
+
+    // its box for the HUD layout: room for LOG_LINES lines up from the newest (whose top is at y), as wide as a long
+    // line; where the player put it once moved (the newest line at the box's bottom, the lines at its right edge when
+    // it is anchored at the right)
+    ImVec2 scale = ImGui::GetIO().DisplayFramebufferScale;
+    float sx = scale.x > 0.0f ? scale.x : 1.0f, sy = scale.y > 0.0f ? scale.y : 1.0f;
+    PortHudExtent area = port_hud_extent();
+    PortHudToWindow to = port_hud_to_window(area, (float)px / sx, (float)py / sy, (float)pw / sx, (float)ph / sy);
+    float box_w = font->CalcTextSizeA(size, FLT_MAX, 0.0f, "999 damage, killed  (9999/9999)").x + size * 0.6f;
+    float box_h = size * 1.3f * (float)(LOG_LINES - 1) + size * 1.2f;
+    float box_x = x - size * 0.3f, box_bottom = y + size * 1.1f;
+    PortHudPlace place = port_hud_place(PORT_HUD_HIT_LOG);
+    float hx = (box_x - to.x0) / to.ux, hy = (box_bottom - box_h - to.y0) / to.uy, hw = box_w / to.ux, hh = box_h / to.uy;
+    bool at_right = false;
+    if (place.moved && ph > 0) {
+        port_hud_place_box(&place, area.width, hw, hh, &hx, &hy);
+        box_x = to.x0 + hx * to.ux;
+        x = box_x + size * 0.3f;
+        y = to.y0 + (hy + hh) * to.uy - size * 1.1f;
+        at_right = place.anchor % 3 == 2;
+    }
+    port_hud_drawn(PORT_HUD_HIT_LOG, hx, hy, hw, hh);
 
     for (int i = n - 1; i >= 0; i--) {
         const PortStatsHit &h = hits[i];
@@ -323,9 +355,10 @@ void hit_log() {
                                                     : IM_COL32(200, 150, 230, (int)(255 * alpha));
         }
         ImVec2 extent = font->CalcTextSizeA(size, FLT_MAX, 0.0f, text);
-        draw->AddRectFilled(ImVec2(x - size * 0.3f, y - size * 0.1f), ImVec2(x + extent.x + size * 0.3f, y + extent.y + size * 0.1f),
+        float lx = at_right ? box_x + box_w - size * 0.3f - extent.x : x;
+        draw->AddRectFilled(ImVec2(lx - size * 0.3f, y - size * 0.1f), ImVec2(lx + extent.x + size * 0.3f, y + extent.y + size * 0.1f),
                             IM_COL32(0, 0, 0, (int)(130 * alpha)), size * 0.2f);
-        draw->AddText(font, size, ImVec2(x, y), colour, text);
+        draw->AddText(font, size, ImVec2(lx, y), colour, text);
         y -= size * 1.3f;
     }
 }
@@ -386,7 +419,7 @@ extern "C" void port_stats_overlay_draw(int x, int y, int width, int height) {
     stats_menus_draw(snap, x, y, width, height);
     stats_timers_draw(x, y, width, height);
     if (port_stats_options.damage && !snap.in_menu) {
-        hit_log();
+        hit_log(x, y, width, height);
     }
     if (panel_shown())
         panel();

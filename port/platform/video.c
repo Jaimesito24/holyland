@@ -33,6 +33,7 @@
 #include "port/adaptive_sync.h"
 #include "port/controls.h"
 #include "port/host.h"
+#include "port/hud_layout.h"
 #include "port/overlay.h"
 #include "port/platform.h"
 #include "port/play_priority.h"
@@ -832,12 +833,18 @@ void port_video_counter_draw(void (*fill)(void *, int, int, int, int, unsigned i
     char digits[16];
     int cell, margin, wide, right, top;
     double rate = port_video_pictures_per_second();
+    PortHudExtent area;
+    PortHudToWindow to;
+    PortHudPlace place;
+    float box_w, box_h, hx, hy;
 
     if (!port_video_counter_shown() || width < 64 || height < 64) {
         return;
     }
     counter_metrics(height, &cell, &margin);
     snprintf(digits, sizeof(digits), "%.0f", rate < 0 ? 0.0 : rate > 99999 ? 99999.0 : rate);
+    area = port_hud_extent();
+    to = port_hud_to_window(area, (float)x, (float)y, (float)width, (float)height);
     {
         /* in the HUD's area, as the game's gauges and the minimap are */
         int inset = (int)((float)width * (1.0f - port_hud_fraction()) * 0.5f);
@@ -850,6 +857,19 @@ void port_video_counter_draw(void (*fill)(void *, int, int, int, int, unsigned i
        the Vulkan presenter draws squares by clearing them */
     right = x + width - margin;
     top = y + margin;
+    /* where the player put it with the HUD layout editor (port/include/port/hud_layout.h); its box in the HUD area,
+       for the editor */
+    place = port_hud_place(PORT_HUD_FPS);
+    box_w = (float)(wide + cell * 4) / to.ux;
+    box_h = (float)(11 * cell) / to.uy;
+    hx = ((float)(right - wide - cell * 4) - to.x0) / to.ux;
+    hy = ((float)top - to.y0) / to.uy;
+    if (place.moved) {
+        port_hud_place_box(&place, area.width, box_w, box_h, &hx, &hy);
+        right = (int)floorf(to.x0 + (hx + box_w) * to.ux + 0.5f);
+        top = (int)floorf(to.y0 + hy * to.uy + 0.5f);
+    }
+    port_hud_drawn(PORT_HUD_FPS, hx, hy, box_w, box_h);
     fill(context, right - wide - cell * 4, top, wide + cell * 4, 11 * cell, 0xFF100C0Cu);
     counter_number(fill, context, digits, right - cell * 2, top + cell * 2, cell, 0xFF8CEBFFu);
 }

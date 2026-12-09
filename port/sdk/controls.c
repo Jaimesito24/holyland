@@ -31,7 +31,8 @@
    has no Run: its action button (cross) runs and uses, as on the PS2. Twin-stick controls (port/include/port/twin_stick.h, on by default) make a
    controller's left stick walk and step sideways and the right stick turn and look; off, the left stick is the
    d-pad (walk and turn), as on the PS2. It changes only the controller's sticks: W A S D are the same either way
-   (port/include/port/walk_keys.h).
+   (port/include/port/walk_keys.h). With the L3 run toggle on (controls.h), L3 in play runs until L3 again or the
+   player stops.
 
    Mouse look turns the player in Player_Move, where the game adds the pad's turning (port_mouse_look): each
    movement is applied once, so it neither coasts nor builds speed. A mouse button held as play starts or stops
@@ -266,6 +267,9 @@ static int menu_mouse[3];
 static double sensitivity;
 static int invert_y;
 static int mouse_lead = 0; /* instant mouse look (port/include/port/mouse_lead.h) */
+static int run_toggle_setting;        /* the L3 run toggle (port_controls_run_toggle; off by default) */
+static unsigned int run_toggle_presses; /* L3 presses in play while it is on: the main thread counts (atomic) */
+static RunToggle run_toggle;          /* the game's thread's (port_controls_run_state, port_controls_run_report) */
 
 static void reset_tables(void) {
     memcpy(bindings, default_bindings, sizeof(bindings));
@@ -492,7 +496,22 @@ int port_controls_run_state(void) {
     if (port_options.input != NULL) {
         return -1;
     }
-    return pc.run || (pc.pad_buttons & pc.action_bit) != 0;
+    run_toggle_take(&run_toggle, __atomic_load_n(&run_toggle_presses, __ATOMIC_RELAXED), run_toggle_setting);
+    return pc.run || (pc.pad_buttons & pc.action_bit) != 0 || run_toggle.on;
+}
+
+int port_controls_run_toggle(void) {
+    return run_toggle_setting;
+}
+
+void port_controls_set_run_toggle(int on) {
+    run_toggle_setting = on != 0;
+}
+
+void port_controls_run_report(int running) {
+    if (port_options.input == NULL) {
+        run_toggle_report(&run_toggle, running);
+    }
 }
 
 /* Running is Run's or the controller's action button's; under a pad script, what its recording says (run=) */
@@ -1187,6 +1206,9 @@ void port_controls_read(unsigned int *buttons, int axis[4], void *sdl_controller
     edges = held & ~pc.previous_actions;
     pc.previous_actions = held;
     pc.run = (held_keys >> ACTION_RUN & 1u) != 0;
+    if ((edges >> ACTION_L3 & 1u) && gameplay && run_toggle_setting) {
+        __atomic_fetch_add(&run_toggle_presses, 1u, __ATOMIC_RELAXED); /* the L3 run toggle */
+    }
     pc.pad_buttons = pad;
 
     /* the PC's own keys */

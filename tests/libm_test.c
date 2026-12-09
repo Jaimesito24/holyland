@@ -67,9 +67,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "libm_test: cannot read %s\n", path);
         return 2;
     }
-#if defined(__x86_64__) || defined(__i386__)
-    _mm_setcsr(PORT_MXCSR_EE);
-#endif
+    port_fpu_set_mode(PORT_FPU_EE);
     while (fgets(line, sizeof(line), f)) {
         char name[16];
         unsigned long long a, b, c;

@@ -199,6 +199,8 @@ void port_int_divide_init(void) {
 #endif
 
 #else
+/* Not x86: nothing to catch. arm64's SDIV never traps: INT_MIN / -1 is INT_MIN, as on the EE; a division by zero
+   gives 0 and the game goes on, where the PS2 (break 7) and x86 stop. */
 void port_int_divide_init(void) {
 }
 #endif

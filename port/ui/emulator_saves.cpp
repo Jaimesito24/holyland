@@ -48,6 +48,13 @@ std::vector<Place> card_places() {
     if (!appdata.empty()) {
         retroarch.insert(retroarch.begin(), appdata / "RetroArch");
     }
+#elif defined(__APPLE__)
+    fs::path home = env_path("HOME");
+    std::vector<fs::path> retroarch;
+    if (!home.empty()) {
+        places.push_back({home / "Library/Application Support/PCSX2/memcards", "PCSX2", 0});
+        retroarch.push_back(home / "Library/Application Support/RetroArch");
+    }
 #else
     fs::path home = env_path("HOME");
     fs::path config = env_path("XDG_CONFIG_HOME");

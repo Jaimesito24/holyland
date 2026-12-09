@@ -16,10 +16,12 @@
        "audio":    {"volume": 100, "mute": false},
        "controls": {"mouse_sensitivity": 1.0, "invert_y": false,
                     "instant_mouse_look": false, "twin_stick": false, "instant_wasd_accel": false,
+                    "run_toggle": false,
                     "menu_mouse": ["cross", "circle", "cross"],
                     "bindings": {"square": ["key:Space", "mouse:left", "pad:x"]}},
        "mods":     {"game_speed": 1, "door_speed": 1, "myus_necklace": false, "no_hit_jolt": false, "auto_loot_gold": false,
-                    "equipped_mark": false, "item_categories": false, "detailed_notices": false, "instant_smith": false,
+                    "equipped_mark": false, "item_categories": false, "detailed_notices": false, "dialogue_bottom": false,
+                    "player_body": false, "weapon_ready": true, "turn_speed": 100, "instant_smith": false,
                     "attack_tracking": 100, "sidestep_room": 100},
        "overlay":  {"pause_when_open": false, "show_fps": false, "scale": 1.0, "save_slot": 0, "quick_slot": 0,
                     "cheats_shown": false, "setup_version": 1}
@@ -65,6 +67,7 @@
 #include "port/automap.h"
 #include "port/file_replace.h"
 #include "port/hands.h"
+#include "port/hud_layout.h"
 #include "port/controls.h"
 #include "port/scene_depth.h"
 #include "port/data_dir.h"
@@ -91,6 +94,10 @@ PortSettings port_settings = {
     .equipped_mark = 0,
     .item_categories = 0,
     .detailed_notices = 0,
+    .dialogue_bottom = 0,
+    .player_body = 0,
+    .weapon_ready = 1,
+    .turn_speed = 100,      /* (the PS2's) */
     .instant_smith = 0,
     .attack_tracking = 100, /* (the PS2's) */
     .sidestep_room = 100,   /* (the PS2's) */
@@ -138,6 +145,26 @@ int port_item_categories(void) {
 /* (the notices: src/game/ui/message.c, via port/host.h) */
 int port_detailed_notices(void) {
     return port_options.detailed_notices != 0;
+}
+
+/* (the conversations: src/game/ui/message.c and core/game_loop.c, via port/host.h) */
+int port_dialogue_bottom(void) {
+    return port_options.dialogue_bottom != 0;
+}
+
+/* (the body under the player: game/player_body.c, via port/host.h) */
+int port_player_body(void) {
+    return port_options.player_body != 0;
+}
+
+/* (the arm and weapon at rest: game/weapon_ready.c, via port/host.h) */
+int port_weapon_ready(void) {
+    return port_options.weapon_ready != 0;
+}
+
+/* (the player's turning: src/game/player/player_update.c, via port/host.h) */
+float port_turn_speed(void) {
+    return (float)port_options.turn_speed / 100.0f;
 }
 
 /* (the smith's screens: game/ui/trade.c, via port/host.h) */
@@ -273,6 +300,7 @@ static void read_controls(const cJSON *controls) {
     port_controls_set_mouse_lead(read_bool(controls, "instant_mouse_look", 0));
     port_twin_stick_set(read_bool(controls, "twin_stick", 0));
     port_walk_keys_set_instant(read_bool(controls, "instant_wasd_accel", 0));
+    port_controls_set_run_toggle(read_bool(controls, "run_toggle", 0));
     for (i = 0; i < 3 && cJSON_IsArray(menu); i++) {
         const cJSON *item = cJSON_GetArrayItem(menu, i);
 
@@ -552,6 +580,12 @@ void port_settings_load(void) {
         s->item_categories);
     s->detailed_notices = read_bool(cJSON_GetObjectItemCaseSensitive(document, "mods"), "detailed_notices",
         s->detailed_notices);
+    s->dialogue_bottom = read_bool(cJSON_GetObjectItemCaseSensitive(document, "mods"), "dialogue_bottom",
+        s->dialogue_bottom);
+    s->player_body = read_bool(cJSON_GetObjectItemCaseSensitive(document, "mods"), "player_body", s->player_body);
+    s->weapon_ready = read_bool(cJSON_GetObjectItemCaseSensitive(document, "mods"), "weapon_ready", s->weapon_ready);
+    s->turn_speed = (int)read_number(cJSON_GetObjectItemCaseSensitive(document, "mods"), "turn_speed", s->turn_speed,
+        PORT_TURN_SPEED_LOW, PORT_TURN_SPEED_HIGH);
     s->instant_smith = read_bool(cJSON_GetObjectItemCaseSensitive(document, "mods"), "instant_smith", s->instant_smith);
     s->attack_tracking = (int)read_number(cJSON_GetObjectItemCaseSensitive(document, "mods"), "attack_tracking",
         s->attack_tracking, 0, 400);
@@ -563,6 +597,7 @@ void port_settings_load(void) {
     port_stats_settings_read(cJSON_GetObjectItemCaseSensitive(document, "mods")); /* the extended stats mod */
     port_automap_settings_read(cJSON_GetObjectItemCaseSensitive(document, "mods")); /* the automap mod */
     port_hands_settings_read(cJSON_GetObjectItemCaseSensitive(document, "mods")); /* the hands mod */
+    port_hud_layout_settings_read(cJSON_GetObjectItemCaseSensitive(document, "hud_layout")); /* PLAN 7.13 */
     overlay = cJSON_GetObjectItemCaseSensitive(document, "overlay");
     s->pause_when_open = read_bool(overlay, "pause_when_open", s->pause_when_open);
     s->show_fps = read_bool(overlay, "show_fps", s->show_fps);
@@ -622,6 +657,10 @@ void port_settings_load(void) {
     port_options.equipped_mark = s->equipped_mark; /* (no command-line switch) */
     port_options.item_categories = s->item_categories; /* (no command-line switch) */
     port_options.detailed_notices = s->detailed_notices; /* (no command-line switch) */
+    port_options.dialogue_bottom = s->dialogue_bottom; /* (no command-line switch) */
+    port_options.player_body = s->player_body; /* (the same) */
+    port_options.weapon_ready = s->weapon_ready; /* (the same) */
+    port_options.turn_speed = s->turn_speed; /* (the same) */
     port_options.instant_smith = s->instant_smith;
     port_options.attack_tracking = s->attack_tracking; /* (no command-line switch) */
     port_options.sidestep_room = s->sidestep_room; /* (the same) */
@@ -739,6 +778,7 @@ static void write_controls(cJSON *controls) {
     put(controls, "instant_mouse_look", cJSON_CreateBool(port_controls_mouse_lead()));
     put(controls, "twin_stick", cJSON_CreateBool(port_twin_stick_setting()));
     put(controls, "instant_wasd_accel", cJSON_CreateBool(port_walk_keys_instant_setting()));
+    put(controls, "run_toggle", cJSON_CreateBool(port_controls_run_toggle()));
     for (i = 0; i < 3; i++) {
         int menu_action = port_controls_menu_mouse(i);
 
@@ -841,12 +881,19 @@ void port_settings_save(void) {
     put(section("mods"), "equipped_mark", cJSON_CreateBool(s->equipped_mark));
     put(section("mods"), "item_categories", cJSON_CreateBool(s->item_categories));
     put(section("mods"), "detailed_notices", cJSON_CreateBool(s->detailed_notices));
+    put(section("mods"), "dialogue_bottom", cJSON_CreateBool(s->dialogue_bottom));
+    put(section("mods"), "player_body", cJSON_CreateBool(s->player_body));
+    put(section("mods"), "weapon_ready", cJSON_CreateBool(s->weapon_ready));
+    put(section("mods"), "turn_speed", cJSON_CreateNumber(s->turn_speed));
     put(section("mods"), "instant_smith", cJSON_CreateBool(s->instant_smith));
     put(section("mods"), "attack_tracking", cJSON_CreateNumber(s->attack_tracking));
     put(section("mods"), "sidestep_room", cJSON_CreateNumber(s->sidestep_room));
     port_stats_settings_write(section("mods")); /* the extended stats mod */
     port_automap_settings_write(section("mods")); /* the automap mod */
     port_hands_settings_write(section("mods")); /* the hands mod */
+    if (port_hud_any_moved() || cJSON_GetObjectItemCaseSensitive(document, "hud_layout") != NULL) {
+        port_hud_layout_settings_write(section("hud_layout")); /* the HUD layout (PLAN 7.13) */
+    }
     overlay = section("overlay");
     put(overlay, "pause_when_open", cJSON_CreateBool(s->pause_when_open));
     put(overlay, "show_fps", cJSON_CreateBool(s->show_fps));

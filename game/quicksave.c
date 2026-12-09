@@ -40,6 +40,7 @@
 #include "port/platform.h"
 #include "port/automap.h"
 #include "port/hands.h"
+#include "port/hud_layout.h"
 #include "port/quicksave.h"
 #include "port/teleport.h"
 #include "port/update_offer.h"
@@ -483,6 +484,9 @@ const char *Quick_WhyNotInPlay(void) {
     }
     if (game_status.paused || (game_status.bit12 && game_status.bit13)) {
         return "the game is paused";
+    }
+    if (port_hud_editing()) {
+        return "the HUD layout is being edited"; /* (the game is held: game/hud_layout.c) */
     }
     if (Message_IsBoxOpen()) {
         return "a message is open";

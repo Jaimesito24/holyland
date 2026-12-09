@@ -2967,17 +2967,12 @@ static void browse_markers(const MapFile *f, int map) {
     dump_browsed(&bw.w, &bw.t, bw.slot, bw.visited);
 }
 
-/* sets the SSE unit's mode (MXCSR), returns the one it had */
+/* sets the float unit's mode (MXCSR; on arm64 FPCR), returns the one it had */
 static uint32_t port_float_mode(uint32_t mode) {
-#if defined(__x86_64__) || defined(__i386__)
-    uint32_t saved = _mm_getcsr();
+    uint32_t saved = port_fpu_mode();
 
-    _mm_setcsr(mode);
+    port_fpu_set_mode(mode);
     return saved;
-#else
-    (void)mode;
-    return 0;
-#endif
 }
 
 /* the maps browsed, the last the one shown; none: the player's own */
@@ -3177,6 +3172,14 @@ void Automap_Poll(void) {
         dump_markers(slot);
     }
     port_automap_save_live(0);
+}
+
+/* Each frame the HUD layout editor holds the game (game/hud_layout.c): no polls meanwhile, but the player is where the
+   last one saw him, so the minimap stays up (and the editor has it to move) */
+void Automap_Held(void) {
+    if (plan.map >= 0) {
+        polled_vblank = port_vblank_count();
+    }
 }
 
 /* ---- The port's side reads these ------------------------------------------------------------------ */

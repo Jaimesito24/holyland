@@ -26,6 +26,48 @@ int port_mouse_turning(void);
 unsigned int port_controls_run_held(unsigned int held, unsigned int action_bit);
 int port_controls_run_state(void); /* running (1) or not (0); -1 under a pad script */
 
+/* The L3 run toggle (the player menu's Controls page, settings.json "controls": "run_toggle", off by default), as in
+   modern games: in play a press of L3 (ACTION_L3's binding, the left stick's press) runs without holding anything,
+   until L3 again, or until the player has run and then not run for RUN_TOGGLE_IDLE_FRAMES game frames (stopped, or
+   only turning). Never under a pad script; a recording records it as run=. */
+int port_controls_run_toggle(void);
+void port_controls_set_run_toggle(int on);
+/* (Player_Update, each frame, after the game decides) whether the player runs (its status bit 35) */
+void port_controls_run_report(int running);
+
+#define RUN_TOGGLE_IDLE_FRAMES 15 /* half a second of game frames */
+/* The toggle's state, kept by the game's thread: pure, for tests/run_toggle_test.c */
+typedef struct {
+    unsigned int seen; /* the presses taken */
+    int on;
+    int ran;  /* the player has run since it came on */
+    int idle; /* game frames in a row not run since */
+} RunToggle;
+/* `presses`: L3 presses so far; each new one flips it (two in one frame cancel). Off while the setting is. */
+static inline void run_toggle_take(RunToggle *toggle, unsigned int presses, int setting) {
+    if ((presses - toggle->seen) & 1u) {
+        toggle->on = !toggle->on;
+        toggle->ran = 0;
+        toggle->idle = 0;
+    }
+    toggle->seen = presses;
+    if (!setting) {
+        toggle->on = 0;
+    }
+}
+/* After the game's frame: once it has run, not running for RUN_TOGGLE_IDLE_FRAMES frames in a row turns it off */
+static inline void run_toggle_report(RunToggle *toggle, int running) {
+    if (!toggle->on) {
+        return;
+    }
+    if (running) {
+        toggle->ran = 1;
+        toggle->idle = 0;
+    } else if (toggle->ran && ++toggle->idle >= RUN_TOGGLE_IDLE_FRAMES) {
+        toggle->on = 0;
+    }
+}
+
 /* ---- Recording and replaying the PC's controls (port/sdk/libpad.c, --record-input and --input) ---- */
 int port_pad_script_run(void);                      /* the script's run= at this vblank; -1 none */
 int port_pad_replay_look(float *yaw, float *pitch); /* the recorded turn of this call (1) or none (0); -1 no turns */

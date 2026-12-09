@@ -65,7 +65,7 @@ endif()
 # fiber.c), which the compiler is told, or it may turn a test of a float's bits into a comparison with
 # 0.0 that a denormal then passes (clang does in newlib's sqrtf). Only the code that runs there.
 set(KF4_EE_FLOAT_FLAGS)
-if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
+if(CMAKE_C_COMPILER_ID MATCHES "Clang") # (and Apple's, AppleClang)
     set(KF4_EE_FLOAT_FLAGS -fdenormal-fp-math=preserve-sign,preserve-sign)
 endif()
 # The step-0 rules (docs/port/RULES.md) as errors: nothing may squeeze a 64-bit pointer into 32 bits
@@ -73,7 +73,7 @@ endif()
 set(KF4_GAME_ERRORS
     -Werror=pointer-to-int-cast -Werror=int-to-pointer-cast -Werror=implicit-function-declaration
     -Werror=implicit-int -Werror=int-conversion -Werror=return-type)
-if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
+if(CMAKE_C_COMPILER_ID MATCHES "Clang")
     # (clang only) an address in a 64-bit integer must not be narrowed back to 32 bits without a cast
     list(APPEND KF4_GAME_ERRORS -Werror=incompatible-function-pointer-types -Werror=shorten-64-to-32
          -Wno-unused-but-set-variable -Wno-unused-variable -Wno-unused-function
@@ -82,6 +82,12 @@ if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
          # `*/` paths in comments, arrays indexed past their declared length, tests of an array's address
          -Wno-format-security -Wno-pointer-sign -Wno-comment -Wno-array-bounds -Wno-pointer-bool-conversion
          -Wno-tautological-pointer-compare -Wno-unused-value)
+endif()
+
+# ARM fuses a*b+c into one rounding wherever the compiler may (x86 has no FMA without -march, so it never does):
+# on arm64 nothing is fused, in any C or C++, so the float results are x86's
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64|ARM64)$")
+    add_compile_options(-ffp-contract=off)
 endif()
 
 # ---- Sanitizers (docs/port/README.md, "Sanitizers") -----------------------------------------------
@@ -140,7 +146,7 @@ if(KF4_LTO)
     message(STATUS "LTO: on (not for the game's objects, ico-audio's or the state markers)")
 endif()
 if(KF4_PGO STREQUAL "generate")
-    if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
+    if(CMAKE_C_COMPILER_ID MATCHES "Clang")
         add_compile_options(-fprofile-generate)
         add_link_options(-fprofile-generate)
     else()
@@ -150,12 +156,12 @@ if(KF4_PGO STREQUAL "generate")
     add_compile_definitions(KF4_PGO_GENERATE)
     message(STATUS "PGO: building a program that writes a profile")
 elseif(KF4_PGO)
-    if(CMAKE_C_COMPILER_ID STREQUAL "Clang" AND NOT EXISTS ${KF4_PGO})
+    if(CMAKE_C_COMPILER_ID MATCHES "Clang" AND NOT EXISTS ${KF4_PGO})
         message(FATAL_ERROR "KF4_PGO: no profile at ${KF4_PGO} (clang wants the merged .profdata)")
-    elseif(NOT CMAKE_C_COMPILER_ID STREQUAL "Clang" AND NOT KF4_PGO STREQUAL "use")
+    elseif(NOT CMAKE_C_COMPILER_ID MATCHES "Clang" AND NOT KF4_PGO STREQUAL "use")
         message(FATAL_ERROR "KF4_PGO: generate or use with gcc, not ${KF4_PGO}")
     endif()
-    if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
+    if(CMAKE_C_COMPILER_ID MATCHES "Clang")
         # a file the profile does not cover (a test, a tool) is built as without it, quietly
         add_compile_options(-fprofile-use=${KF4_PGO} -Wno-profile-instr-unprofiled
             -Wno-profile-instr-out-of-date -Wno-backend-plugin)
@@ -222,6 +228,7 @@ add_library(kf4_port STATIC
     port/platform/cinematic.c
     port/platform/cinematic_math.c
     port/platform/automap.c
+    port/platform/hud_layout.c
     port/platform/lz4_block.c
     port/debug/debug.c
     port/platform/profile_run.c
@@ -411,7 +418,7 @@ if(KF4_USE_PARALLEL_GS AND EXISTS ${CMAKE_SOURCE_DIR}/third_party/parallel-gs/Gr
     unset(CMAKE_POLICY_VERSION_MINIMUM)
     unset(CMAKE_POLICY_DEFAULT_CMP0069)
     # (clang) Granite's command_buffer.cpp keeps a static inline helper it no longer calls (is_legacy_layout)
-    if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND TARGET granite-vulkan)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND TARGET granite-vulkan)
         set_source_files_properties(${CMAKE_SOURCE_DIR}/third_party/parallel-gs/Granite/vulkan/command_buffer.cpp
             TARGET_DIRECTORY granite-vulkan
             PROPERTIES COMPILE_OPTIONS -Wno-unused-function)
@@ -446,10 +453,13 @@ if(KF4_USE_PARALLEL_GS AND EXISTS ${CMAKE_SOURCE_DIR}/third_party/parallel-gs/Gr
     set_target_properties(kf4_pc PROPERTIES CXX_STANDARD 20)
     target_link_libraries(kf4_port PUBLIC kf4_pc)
     # Khronos's synchronization2 layer in vk_layers/ beside kf4, for a driver without VK_KHR_synchronization2, which
-    # Granite cannot do without (port/gs/pc/pcr_sync2.h); built whenever kf4 is
-    include(cmake/vk_sync2_layer.cmake)
-    kf4_vk_sync2_layer(${CMAKE_SOURCE_DIR}/third_party/parallel-gs/Granite/third_party/khronos/vulkan-headers/include)
-    add_dependencies(kf4_pc kf4_vk_sync2_layer)
+    # Granite cannot do without (port/gs/pc/pcr_sync2.h); built whenever kf4 is. Not on macOS: MoltenVK has
+    # synchronization2 itself, and the layer links with GNU ld's options (without it there, pcr_sync2.cpp finds no layer)
+    if(NOT APPLE)
+        include(cmake/vk_sync2_layer.cmake)
+        kf4_vk_sync2_layer(${CMAKE_SOURCE_DIR}/third_party/parallel-gs/Granite/third_party/khronos/vulkan-headers/include)
+        add_dependencies(kf4_pc kf4_vk_sync2_layer)
+    endif()
     # the scene renderer (port/gs/scene/, docs/plans/scene-renderer-design.md: --renderer scene, developers' only), under
     # the PC renderer's shell
     file(GLOB KF4_SCENE_SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/port/gs/scene/*.cpp)
@@ -484,6 +494,8 @@ if(KF4_USE_PARALLEL_GS AND EXISTS ${CMAKE_SOURCE_DIR}/third_party/parallel-gs/Gr
                     port/ui/setting_row.cpp port/ui/rows_rml.cpp port/ui/setup_pages.cpp port/ui/setup_model.cpp
                     port/ui/setup_view.cpp port/ui/ui_render.cpp port/ui/ui_ties.cpp port/ui/game_menu_art.cpp
                     port/ui/pad_glyphs.cpp port/ui/key_glyphs.cpp port/ui/emulator_saves.cpp
+                    # the HUD layout editor (PLAN 7.13, port/ui/hud_editor.hpp)
+                    port/ui/hud_editor.cpp port/ui/hud_edit_model.cpp
                     # the profiler (Shift+P, port/ui/profiler_overlay.hpp)
                     port/ui/profiler_overlay.cpp port/ui/profiler_charts.cpp port/ui/frame_snapshot.cpp
                     port/ui/run_snapshot.cpp
@@ -573,6 +585,21 @@ else()
         endif()
     endforeach()
 endif()
+# macOS's Mach-O names a section "segment,section", so the decomp's section(".bss"), (".data") and (".rodata") do not
+# compile there: on Apple they go from the staging copy (the whole __attribute__ when it is alone, else that item).
+# Where the variables land makes no difference on the PC: ee_address.c gives every section of the program an EE window.
+if(APPLE)
+    file(GLOB_RECURSE KF4_STAGED_C LIST_DIRECTORIES false ${KF4_STAGE}/src/*.c ${KF4_STAGE}/src/*.h)
+    foreach(f ${KF4_STAGED_C})
+        file(READ ${f} text)
+        string(FIND "${text}" "section(\"." at)
+        if(NOT at EQUAL -1)
+            string(REGEX REPLACE "__attribute__\\(\\(section\\(\"\\.(bss|data|rodata)\"\\)\\)\\)" "" text "${text}")
+            string(REGEX REPLACE "section\\(\"\\.(bss|data|rodata)\"\\), *" "" text "${text}")
+            file(WRITE ${f} "${text}")
+        endif()
+    endforeach()
+endif()
 
 # sync the staging copy into decomp_src/. COPY_FILE leaves a file alone when it is already the same,
 # so its timestamp, and the object built from it, survive. (The .git is at the staging root, not under src.)
@@ -626,7 +653,7 @@ add_library(game_top OBJECT ${top_sources})
 list(APPEND KF4_GAME_TARGETS game_top)
 # the PC-only data sections (game/data/), built with the decomp's game code
 file(GLOB game_data_sources CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/game/data/*.c)
-add_library(game_data OBJECT ${game_data_sources} game/state_log.c game/widescreen.c game/fov.c game/draw_distance.c game/frame_interp.c game/native_draw/native_draw.c game/native_draw/nd_entities.c game/native_draw/nd_arm.c game/native_draw/nd_objects.c game/native_draw/nd_sky.c game/native_draw/nd_effects.c game/native_draw/nd_shadows.c game/native_draw/nd_water.c game/native_draw/nd_passes.c game/quicksave.c game/saves.c game/cheats.c game/attack_tracking.c game/sidestep_room.c game/cinematic.c game/screen_fx.c game/menu_pointer.c game/hint_rows.c
+add_library(game_data OBJECT ${game_data_sources} game/state_log.c game/widescreen.c game/fov.c game/draw_distance.c game/frame_interp.c game/native_draw/native_draw.c game/native_draw/nd_entities.c game/native_draw/nd_arm.c game/native_draw/nd_objects.c game/native_draw/nd_sky.c game/native_draw/nd_effects.c game/native_draw/nd_shadows.c game/native_draw/nd_water.c game/native_draw/nd_passes.c game/quicksave.c game/saves.c game/cheats.c game/attack_tracking.c game/sidestep_room.c game/cinematic.c game/screen_fx.c game/menu_pointer.c game/hint_rows.c game/player_body.c game/weapon_ready.c game/weapon_ready_hand.c game/weapon_ready_debug.c
     port/debug/game_dump.c) # F10's dump reads the game's structures (port/include/port/debug.h)
 list(APPEND KF4_GAME_TARGETS game_data)
 # PC mods built as game code whose state is the host's: their objects are linked after the save state's
@@ -635,7 +662,7 @@ list(APPEND KF4_GAME_TARGETS game_data)
 # fog of war: Automap_State, port/platform/savestate.c).
 add_library(game_host OBJECT game/automap.c game/automap_guide.c game/automap_script.c)
 # drawing over the HUD with the GS's own primitives (the hands mod's cross, the extended stats' enemy bar)
-target_sources(game_data PRIVATE game/hud_packet.c)
+target_sources(game_data PRIVATE game/hud_packet.c game/hud_layout.c)
 # the extended stats mod (port/include/port/stats.h, docs/port/EXTENDED_STATS.md)
 target_sources(game_data PRIVATE game/stats.c game/stats_bar.c)
 target_sources(kf4_port PRIVATE port/overlay/stats_mod.c)
@@ -703,9 +730,11 @@ if(WIN32)
     set_source_files_properties(${CMAKE_BINARY_DIR}/holyland.rc PROPERTIES
         OBJECT_DEPENDS "${HOLYLAND_ICON};${HOLYLAND_MANIFEST}")
     target_link_options(kf4 PRIVATE -Wl,--disable-dynamicbase)
-else()
+elseif(NOT APPLE)
     target_link_options(kf4 PRIVATE -no-pie)
 endif()
+# (macOS on Apple's chips has no programs without ASLR: there the program moves each run, so a save state's build id,
+# which holds where the program is (savestate.c), refuses a state from an earlier run)
 
 # The debugging tools (port/debug/, docs/port/README.md "Debugging"): the build a GS capture names,
 # from git at each build (build_rev.h)
@@ -1014,6 +1043,26 @@ if(KF4_TESTS)
     add_test(NAME walk_keys COMMAND walk_keys_test)
 endif()
 
+# The L3 run toggle's rules (port/include/port/controls.h)
+add_executable(run_toggle_test tests/run_toggle_test.c)
+target_include_directories(run_toggle_test PRIVATE port/include)
+if(NOT WIN32)
+    target_compile_options(run_toggle_test PRIVATE -Wall -Wextra -Wshadow)
+endif()
+if(KF4_TESTS)
+    add_test(NAME run_toggle COMMAND run_toggle_test)
+endif()
+
+# "Body When Looking Down"'s walk maths (game/player_body_walk.h)
+add_executable(player_body_walk_test tests/player_body_walk_test.c)
+if(NOT WIN32)
+    target_compile_options(player_body_walk_test PRIVATE -Wall -Wextra -Wshadow)
+    target_link_libraries(player_body_walk_test PRIVATE m)
+endif()
+if(KF4_TESTS)
+    add_test(NAME player_body_walk COMMAND player_body_walk_test)
+endif()
+
 # The scene renderer's pictures by budget: when each is begun, which are left out (port/gs/pc/pcr_budget.h)
 add_executable(pcr_budget_test tests/pcr_budget_test.cpp)
 target_include_directories(pcr_budget_test PRIVATE port/gs/pc)
@@ -1079,6 +1128,23 @@ if(NOT MSVC)
 endif()
 if(KF4_TESTS)
     add_test(NAME ui_menu COMMAND ui_menu_test)
+endif()
+
+# PLAN 7.13's HUD layout (port/platform/hud_layout.c) and its editor's logic (port/ui/hud_edit_model.hpp): the area's
+# arithmetic, the anchors, settings.json's section, KF4_HUD_SET_AT; choosing, dragging with snapping, nudges, sizes,
+# Undo, Reset and Cancel on stand-in pieces drawn as the game draws them
+add_executable(hud_layout_test tests/hud_layout_test.cpp port/platform/hud_layout.c port/ui/hud_edit_model.cpp
+               third_party/cjson/cJSON.c)
+target_include_directories(hud_layout_test PRIVATE port/ui port/include third_party/cjson)
+set_target_properties(hud_layout_test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+if(NOT MSVC)
+    target_compile_options(hud_layout_test PRIVATE -Wall -Wextra -Wshadow)
+endif()
+if(UNIX AND NOT APPLE)
+    target_link_libraries(hud_layout_test PRIVATE m)
+endif()
+if(KF4_TESTS)
+    add_test(NAME hud_layout COMMAND hud_layout_test)
 endif()
 
 # The first-start setup (port/ui/setup_model.hpp, setup_pages.hpp): its pages, cards, presets, Cancel and Skip, on
@@ -1308,6 +1374,17 @@ target_compile_options(int_divide_test PRIVATE ${KF4_GAME_FLAGS})
 # the operand forms the game's code is compiled to, which is never LTO'd: with LTO the whole program
 # shows g_divisor is never written, folds it to -1 and INT_MIN / -1 to undefined
 set_target_properties(int_divide_test PROPERTIES INTERPROCEDURAL_OPTIMIZATION OFF)
+
+# The EE threads' fibers (port/platform/fiber.c): turns, the registers a call keeps, each side's float mode and flags,
+# a save state's round trip. Its checks are AArch64 assembly: macOS on Apple's chips only, for now
+if(APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64)$")
+    add_executable(fiber_test tests/fiber_test.c port/platform/fiber.c)
+    target_include_directories(fiber_test PRIVATE port/include)
+    target_compile_options(fiber_test PRIVATE ${KF4_GAME_FLAGS})
+    if(KF4_TESTS)
+        add_test(NAME fiber COMMAND fiber_test)
+    endif()
+endif()
 
 # The PS2's math library against the retail program's results (tools/ee_libm_ref.py)
 add_executable(libm_test tests/libm_test.c port/sdk/libm_ps2.c $<TARGET_OBJECTS:ps2_libm>)

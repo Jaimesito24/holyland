@@ -57,6 +57,11 @@ static void set_name(const char *name) {
 
     snprintf(cut, sizeof(cut), "%s", name);
     (void)pthread_setname_np(pthread_self(), cut);
+#elif defined(__APPLE__)
+    char cut[64]; /* (MAXTHREADNAMESIZE) */
+
+    snprintf(cut, sizeof(cut), "%s", name);
+    (void)pthread_setname_np(cut); /* (macOS names the calling thread only) */
 #else
     (void)name;
 #endif
@@ -64,7 +69,7 @@ static void set_name(const char *name) {
 
 static void get_name(char *name, size_t size) {
     name[0] = '\0';
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
     if (pthread_getname_np(pthread_self(), name, size) != 0) {
         name[0] = '\0';
     }

@@ -21,6 +21,7 @@
 #include "stats_timers.h"
 
 extern "C" {
+#include "port/hud_layout.h"
 #include "port/platform.h"
 #include "port/stats.h"
 }
@@ -90,10 +91,40 @@ void text(ImDrawList *dl, float size, ImVec2 at, const ImVec4 &c, float a, const
 
 } // namespace
 
+// While the HUD layout editor is open (port/include/port/hud_layout.h): a list to place, the game held (nothing runs)
+void sample_rows() {
+    static const struct {
+        int ailment, seconds;
+        float fraction;
+    } samples[] = {{0, 24, 0.8f}, {4, 9, 0.45f}, {3, 41, 0.6f}};
+    rows.clear();
+    for (const auto &sample : samples) {
+        Row r;
+        r.key = r.name = ailment_names[sample.ailment];
+        r.left = sample.seconds * PORT_STATS_GAME_FPS;
+        r.fraction = sample.fraction;
+        r.colour = r.bar = ailment_colours[sample.ailment];
+        rows.push_back(r);
+    }
+}
+
 void stats_timers_step(const PortStatsSnapshot &s) {
     std::vector<Row> now;
     std::map<std::string, Peak> next;
     bool on = port_stats_options.on && port_stats_options.timers && s.valid;
+    static bool editing;
+
+    if (on && port_hud_editing()) {
+        editing = active = true;
+        alpha = 1.0f;
+        sample_rows();
+        return;
+    }
+    if (editing) { // (the samples gone at once, not faded)
+        editing = active = false;
+        alpha = 0.0f;
+        rows.clear();
+    }
 
     if (on) {
         int thirds = s.ailment_wear_thirds > 0 ? s.ailment_wear_thirds : 3;
@@ -154,14 +185,22 @@ void stats_timers_draw(int x, int y, int width, int height) {
     int corner;
     bool map_shown = automap_view_minimap_place(x, y, width, height, box, &corner, &opacity);
     bool right = corner == 0 || corner == 1, bottom = corner == 1 || corner == 3;
+    // a minimap the player moved (the HUD layout): above or below it, at its left or right edge, by where it is
+    bool map_moved = port_hud_place(PORT_HUD_MINIMAP).moved != 0;
 
     // the picture in ImGui's coordinates (as the minimap's)
     ImVec2 scale = ImGui::GetIO().DisplayFramebufferScale;
     float sx = scale.x > 0.0f ? scale.x : 1.0f, sy = scale.y > 0.0f ? scale.y : 1.0f;
+    float g0x = (float)x / sx, gw = (float)width / sx;
     float g0y = (float)y / sy, gh = (float)height / sy;
     if (gh < 32.0f) {
         const ImGuiViewport *vp = ImGui::GetMainViewport();
+        g0x = vp->WorkPos.x, gw = vp->WorkSize.x;
         g0y = vp->WorkPos.y, gh = vp->WorkSize.y;
+    }
+    if (map_moved) {
+        right = box[0] + box[2] > 2.0f * g0x + gw;
+        bottom = box[1] + box[3] > 2.0f * g0y + gh;
     }
 
     // the menus' lines' size at about the game's row: 24 pixels at 1080 rows, 33 at 1440
@@ -194,16 +233,34 @@ void stats_timers_draw(int x, int y, int width, int height) {
     else
         top = map_shown ? box[3] + gap : box[1];
     // clear of the HUD's orb at the top left: its ring reaches about 22% of the picture's height at 4:3 and
-    // 24% with the widescreen HUD (the minimap's own place there, 22%, is under it only when it is drawn)
-    if (!right && !bottom)
+    // 24% with the widescreen HUD (the minimap's own place there, 22%, is under it only when it is drawn); not once
+    // the player moved the orb (the HUD layout)
+    if (!right && !bottom && !port_hud_place(PORT_HUD_GAUGES).moved)
         top = std::max(top, g0y + gh * 0.26f);
-    // clear of the frame-rate counter (F3) at the top right
-    if (right && !bottom && port_video_counter_shown()) {
+    // clear of the frame-rate counter (F3) at the top right, unless it was moved
+    if (right && !bottom && port_video_counter_shown() && !port_hud_place(PORT_HUD_FPS).moved) {
         int cell = std::max(height / 360, 2), margin = std::max(height * 3 / 100, cell * 2);
         top = std::max(top, g0y + (float)(margin + port_video_counter_height(height)) / sy + gap);
     }
     top = std::floor(top);
     x0 = std::floor(x0);
+    // where the player put the list with the HUD layout editor (port/include/port/hud_layout.h), else by the minimap
+    // as above; its box in the HUD area, for the editor
+    PortHudExtent area = port_hud_extent();
+    PortHudToWindow to = port_hud_to_window(area, g0x, g0y, gw, gh);
+    PortHudPlace place = port_hud_place(PORT_HUD_TIMERS);
+    float hx = (x0 - to.x0) / to.ux, hy = (top - to.y0) / to.uy, hw = w / to.ux, hh = h / to.uy;
+    if (place.moved || map_moved) {
+        if (place.moved) {
+            port_hud_place_box(&place, area.width, hw, hh, &hx, &hy);
+        } else { // (by a moved minimap: kept inside the HUD area)
+            hx = std::max(0.0f, std::min(hx, area.width - hw));
+            hy = std::max(0.0f, std::min(hy, PORT_HUD_HEIGHT - hh));
+        }
+        x0 = std::floor(to.x0 + hx * to.ux);
+        top = std::floor(to.y0 + hy * to.uy);
+    }
+    port_hud_drawn(PORT_HUD_TIMERS, hx, hy, hw, hh);
 
     ImDrawList *dl = ImGui::GetBackgroundDrawList();
     float round = side * 0.04f;

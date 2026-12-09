@@ -12,7 +12,7 @@
 #include <unistd.h>
 #endif
 
-typedef enum { ANY_SYSTEM, WINDOWS_ONLY, POSIX_ONLY } RuleSystem;
+typedef enum { ANY_SYSTEM, WINDOWS_ONLY, POSIX_ONLY, MACOS_ONLY } RuleSystem;
 
 typedef struct {
     RuleSystem system;
@@ -26,10 +26,12 @@ typedef enum { NAME_NOW, NAME_BEFORE } FolderName;
 /* KF4_DATA_DIR given for one run (tests, a second copy) keeps its builds with it: the builds rule then
    takes the data folder (data_dir_resolve_builds). On Linux it is the local folder below (XDG's data folder):
    the game's saves and settings live with its builds and states, in one place. (Its old name, darker-reality, is
-   the local rules' to move: the same folder.) */
+   the local rules' to move: the same folder.) On macOS too, in Application Support (no local rule: the builds go in
+   the data folder). */
 static const Rule data_rules[] = {
     {ANY_SYSTEM, "KF4_DATA_DIR", "%s", NULL},
     {WINDOWS_ONLY, "APPDATA", "%s\\holyland", "%s\\darker-reality"},
+    {MACOS_ONLY, "HOME", "%s/Library/Application Support/holyland", NULL},
     {POSIX_ONLY, "XDG_DATA_HOME", "%s/holyland", NULL},
     {POSIX_ONLY, "HOME", "%s/.local/share/holyland", NULL},
     {ANY_SYSTEM, NULL, "holyland", "darker-reality"},
@@ -50,7 +52,8 @@ static const Rule local_rules[] = {
 };
 
 static int applies(RuleSystem rule, DataDirSystem system) {
-    return rule == ANY_SYSTEM || (rule == WINDOWS_ONLY) == (system == DATA_DIR_WINDOWS);
+    return rule == ANY_SYSTEM || (rule == WINDOWS_ONLY && system == DATA_DIR_WINDOWS) ||
+           (rule == POSIX_ONLY && system == DATA_DIR_POSIX) || (rule == MACOS_ONLY && system == DATA_DIR_MACOS);
 }
 
 static const char *nonempty(DataDirEnv env, const char *name) {
@@ -282,6 +285,8 @@ int data_dir_move_old_folders(DataDirSystem system, DataDirEnv env) {
 DataDirSystem data_dir_this_system(void) {
 #ifdef _WIN32
     return DATA_DIR_WINDOWS;
+#elif defined(__APPLE__)
+    return DATA_DIR_MACOS;
 #else
     return DATA_DIR_POSIX;
 #endif

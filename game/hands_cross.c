@@ -32,7 +32,9 @@
 #include "port/host.h"
 #include "port/platform.h"
 #include "hands_cross.h"
+#include "hud_layout.h"
 #include "hud_packet.h"
+#include "port/hud_layout.h"
 
 extern PlayerState player_state;
 extern u8 item_counts[ITEM_COUNT];
@@ -266,6 +268,9 @@ static float cross_alpha(void) {
     int card;
     float t;
 
+    if (port_hud_editing()) {
+        return 1.0f; /* (the HUD layout editor: seen whole while it is placed) */
+    }
     for (card = 0; card < CARD_COUNT; card++) {
         if (hands_feedback.changed_vblank[card_hands[card]] > last) {
             last = hands_feedback.changed_vblank[card_hands[card]];
@@ -369,6 +374,7 @@ static void draw_count(HudPacket *g, int count, float alpha) {
 
 void Hands_DrawCross(void) {
     HudPacket g;
+    HudPlace hud_place;
     float alpha;
     int card;
     int count;
@@ -383,11 +389,14 @@ void Hands_DrawCross(void) {
     alpha = cross_alpha();
     count = hotkey_count();
     place = place_of(&port_hands);
-    Widescreen_Mark(corner_places[port_hands.corner].widescreen);
+    /* (where the player put it, if the HUD layout editor moved it: game/hud_layout.c) */
+    hud_place = (HudPlace){place.x, place.y, place.scale, 0.0f};
+    Widescreen_Mark(HudLayout_Place(PORT_HUD_QUICK_SLOTS, &hud_place, CROSS_W * place.scale,
+                                    (place.card_h + place.drop) * place.scale, corner_places[port_hands.corner].widescreen));
     if (count >= 0) {
         HudPacket_QueueFont();
     }
-    HudPacket_Begin(&g, CROSS_QUADWORDS, (HudPlace){place.x, place.y, place.scale});
+    HudPacket_Begin(&g, CROSS_QUADWORDS, hud_place);
     /* the frames first, while gage.tx2 is in GS memory; the pictures go over it */
     HudPacket_UseGage(&g);
     for (card = 0; card < CARD_COUNT; card++) {

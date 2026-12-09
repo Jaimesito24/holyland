@@ -17,7 +17,9 @@
 #include "port/host.h"
 #include "port/platform.h"
 #include "port/stats.h"
+#include "hud_layout.h"
 #include "hud_packet.h"
+#include "port/hud_layout.h"
 #include "stats_bar.h"
 
 extern char game_options[0x10];
@@ -148,26 +150,42 @@ void StatsBar_Draw(void) {
     BarPlace place = bar_places[port_stats_options.bar_place];
     unsigned long long since_hit;
     PortStatsHit t;
+    HudPlace hud_place;
     HudPacket p;
     float alpha;
 
     if (!port_stats_options.on || !port_stats_options.bar || game_options[9] == 0 || map_draw_state.hud_shown == 0) {
         return;
     }
-    if (!test_target(&t) && (!port_stats_target(&t, SHOWN_VBLANKS) || t.max <= 0)) {
-        return;
+    if (port_hud_editing()) {
+        /* the HUD layout editor: a creature's bar, seen whole while it is placed */
+        t.kind = PORT_STATS_HIT_DEALT;
+        t.amount = 0;
+        t.left = 75;
+        t.max = 100;
+        t.killed = 0;
+        t.vblank = 0;
+        t.target = 1;
+        since_hit = LOST_VBLANKS;
+        alpha = 1.0f;
+    } else {
+        if (!test_target(&t) && (!port_stats_target(&t, SHOWN_VBLANKS) || t.max <= 0)) {
+            return;
+        }
+        since_hit = port_vblank_count() - t.vblank;
+        alpha = bar_alpha(since_hit);
     }
-    since_hit = port_vblank_count() - t.vblank;
-    alpha = bar_alpha(since_hit);
     if (alpha <= 0.0f || !HudPacket_Fits(BAR_QUADWORDS)) {
         return;
     }
     if (port_stats_options.bar_place == PORT_STATS_BAR_TOP && !port_widescreen_hud_at_edge() && place.x < BESIDE_HUD_X) {
         place.x = BESIDE_HUD_X;
     }
-    Widescreen_Mark(place.widescreen);
+    /* (where the player put it, if the HUD layout editor moved it: game/hud_layout.c) */
+    hud_place = (HudPlace){place.x, place.y, 1.0f, 0.0f};
+    Widescreen_Mark(HudLayout_Place(PORT_HUD_ENEMY_BAR, &hud_place, BAR_W, BAR_H, place.widescreen));
     HudPacket_QueueFont();
-    HudPacket_Begin(&p, BAR_QUADWORDS, (HudPlace){place.x, place.y, 1.0f});
+    HudPacket_Begin(&p, BAR_QUADWORDS, hud_place);
     draw_bar(&p, &t, alpha, since_hit);
     draw_numbers(&p, &t, alpha);
     HudPacket_End(&p);

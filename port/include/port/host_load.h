@@ -14,7 +14,7 @@ typedef struct {
     double cpu_most_mhz;  /* its most: the base speed on Windows, the highest boost on Linux */
     double cpu_limit_mhz; /* (Windows) the speed the system holds the CPU to now: under cpu_most_mhz when heat or power
                              holds it back */
-    double memory_mb;     /* the game's own memory (Windows: committed, Linux: resident) */
+    double memory_mb;     /* the game's own memory (Windows: committed, Linux: resident, macOS: its footprint) */
 } PortHostLoad;
 
 /* Measured at most every half second (the last measure in between); 0 for what is unknown. From one thread only (the
