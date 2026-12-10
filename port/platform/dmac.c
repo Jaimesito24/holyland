@@ -105,6 +105,8 @@ static pthread_cond_t nap_signal = PTHREAD_COND_INITIALIZER;
 static void cpu_relax(void) {
 #if defined(__x86_64__) || defined(_M_X64)
     __builtin_ia32_pause();
+#elif defined(__aarch64__)
+    __asm__ __volatile__("isb" ::: "memory"); /* (a short wait, as pause is: arm64's yield does nothing on many cores) */
 #endif
 }
 

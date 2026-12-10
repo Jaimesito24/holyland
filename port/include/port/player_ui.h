@@ -41,6 +41,11 @@ int port_player_ui_show(const char *tab_id);
 void port_player_ui_run_setup(void);
 /* (a row that hands the screen back: Report an Issue) the menu closes once the press that chose the row is done */
 void port_player_ui_close(void);
+/* (the Interface section's Edit HUD Layout) the menu closes and the HUD layout editor (port/ui/hud_editor.hpp) opens
+   over the game, held still for it, once the game is in play (else a notice says why not) */
+void port_player_ui_hud_edit(void);
+/* 1 while the HUD layout editor asks the game to hold or is open: the keyboard, mouse and controller are its */
+int port_player_ui_hud_editing(void);
 /* (any thread: a problem report's progress) a line shown over the game while the menu is closed, for ms; a newer one
    takes its place */
 void port_player_ui_notice(const char *text, unsigned ms);
@@ -84,6 +89,11 @@ static inline void port_player_ui_run_setup(void) {
 static inline void port_player_ui_vblank(void) {
 }
 static inline void port_player_ui_close(void) {
+}
+static inline void port_player_ui_hud_edit(void) {
+}
+static inline int port_player_ui_hud_editing(void) {
+    return 0;
 }
 static inline void port_player_ui_notice(const char *text, unsigned ms) {
     (void)text, (void)ms;

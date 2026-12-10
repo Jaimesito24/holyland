@@ -990,11 +990,8 @@ int DeleteSema(int id) {
     return id;
 }
 
-#ifdef __APPLE__
-#define signal kernel_sema_signal /* (macOS's <stdlib.h> declares the C library's signal()) */
-#endif
 /* Signals a semaphore: hands it to its first waiter, or counts it. */
-static int signal(int id) {
+static int signal_sema(int id) {
     Sema *s = sema_of(id);
     int best = -1;
     int t;
@@ -1017,14 +1014,14 @@ static int signal(int id) {
 }
 
 int SignalSema(int id) {
-    int result = signal(id);
+    int result = signal_sema(id);
 
     reschedule();
     return result;
 }
 
 int iSignalSema(int id) {
-    return signal(id);
+    return signal_sema(id);
 }
 
 int WaitSema(int id) {

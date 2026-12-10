@@ -40,6 +40,7 @@
 #include <direct.h>
 #include <windows.h>
 #elif defined(__APPLE__)
+#include <mach-o/dyld.h>
 #include <mach-o/loader.h>
 #include <pthread.h>
 #include <sys/stat.h>
@@ -199,7 +200,14 @@ int port_state_wanted(void) {
 /* ---- Where states go ------------------------------------------------------------------------------
    <the user's data folder>/<the port's folder>/states/slot<N>.kf4state: %APPDATA%\holyland on Windows,
    $XDG_DATA_HOME/holyland (or ~/.local/share/holyland) elsewhere: the folders of
-   port/platform/data_dir.c, which also moves them from their old name (darker-reality). */
+   port/platform/data_dir.c, which also moves them from their old name (darker-reality). macOS keeps them in
+   the data folder itself (~/Library/Application Support/holyland), with everything else. */
+#ifdef __APPLE__
+#define STATES_IN_DATA_FOLDER 1
+#else
+#define STATES_IN_DATA_FOLDER 0
+#endif
+
 static void make_folder(const char *path) {
 #ifdef _WIN32
     _mkdir(path);
@@ -216,7 +224,7 @@ static void state_folder(char *out, size_t size, int create) {
 
     /* KF4_DATA_DIR, or RecompLauncher's folder (port/include/port/data_dir.h), moves the settings
        (port/overlay/settings.c) and the states together */
-    if ((data_dir != NULL && *data_dir) || (recomplauncher != NULL && *recomplauncher)) {
+    if ((data_dir != NULL && *data_dir) || (recomplauncher != NULL && *recomplauncher) || STATES_IN_DATA_FOLDER) {
         snprintf(out, size, "%s", port_data_dir());
         if (create) {
             make_folder(out);
@@ -364,24 +372,25 @@ static uint64_t compute_build_id(void) {
     return hash;
 }
 #elif defined(__APPLE__)
-/* macOS: the program's segment commands (their addresses as linked, without ASLR's slide) and its code */
+/* macOS: the slide, each segment's load command, and the bytes of the code (executable, not writable) */
 static uint64_t compute_build_id(void) {
-    extern const struct mach_header_64 _mh_execute_header;
-    const struct mach_header_64 *mh = &_mh_execute_header;
-    const struct load_command *lc = (const struct load_command *)(mh + 1);
+    const struct mach_header_64 *header = (const struct mach_header_64 *)_dyld_get_image_header(0);
+    const struct load_command *command = (const struct load_command *)(header + 1);
+    uintptr_t slide = (uintptr_t)_dyld_get_image_vmaddr_slide(0);
     uint64_t hash = 0xCBF29CE484222325ull;
     uint32_t i;
 
-    for (i = 0; i < mh->ncmds; i++, lc = (const struct load_command *)((const char *)lc + lc->cmdsize)) {
-        const struct segment_command_64 *seg = (const struct segment_command_64 *)lc;
+    hash = hash_bytes(hash, &slide, sizeof(slide));
+    for (i = 0; i < header->ncmds; i++) {
+        if (command->cmd == LC_SEGMENT_64) {
+            const struct segment_command_64 *segment = (const struct segment_command_64 *)command;
 
-        if (lc->cmd != LC_SEGMENT_64) {
-            continue;
+            hash = hash_bytes(hash, segment, sizeof(*segment));
+            if ((segment->initprot & VM_PROT_EXECUTE) && !(segment->initprot & VM_PROT_WRITE)) {
+                hash = hash_bytes(hash, (const void *)(slide + (uintptr_t)segment->vmaddr), (size_t)segment->vmsize);
+            }
         }
-        hash = hash_bytes(hash, seg, sizeof(*seg));
-        if (strcmp(seg->segname, "__TEXT") == 0) {
-            hash = hash_bytes(hash, mh, (size_t)seg->vmsize);
-        }
+        command = (const struct load_command *)((const char *)command + command->cmdsize);
     }
     return hash;
 }
@@ -423,11 +432,6 @@ static uint64_t build_id(void) {
 
 /* ---- Why there can be no state at all in this run (NULL: there can) ---------------------------- */
 static const char *unavailable(void) {
-#ifdef __APPLE__
-    /* the program is linked position independent with ASLR there (CMakeLists.txt): the pointers to its globals
-       and code a state holds would point elsewhere in the next run */
-    return "save states are off on macOS: the program is not at a fixed address";
-#endif
     if (!port_memory_fixed()) {
         return "save states are off: game RAM is not at its fixed address";
     }

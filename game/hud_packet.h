@@ -21,6 +21,8 @@
 typedef struct {
     float x, y;  /* the drawing's top left in the HUD's 640 x 448 */
     float scale; /* its units to the HUD's pixels */
+    float squeeze; /* across, each of those pixels this many of the frame's (a piece the player moved, already
+                      squeezed for widescreen: game/hud_layout.c); 0, as left out: 1 */
 } HudPlace;
 
 /* a box in the drawing's own units, from its top left */

@@ -207,6 +207,22 @@ int port_item_categories(void);
    "Weapon Level UP: Moonlight Sword Lv 2"...) (settings.json's mods.detailed_notices, the player menu's Gameplay tab;
    off by default). Read by the patched ui/message.c. */
 int port_detailed_notices(void);
+/* port_dialogue_bottom(): 1 while conversations (the message box) sit near the bottom of the screen, each line centred,
+   with a faint band behind them in place of the darkening of the whole picture (settings.json's mods.dialogue_bottom,
+   the player menu's Interface tab; off by default). Read by the patched ui/message.c and core/game_loop.c. */
+int port_dialogue_bottom(void);
+/* port_player_body(): 1 while legs and feet are drawn under the player, seen when looking down (settings.json's
+   mods.player_body, the player menu's Gameplay tab; off by default). Read by game/player_body.c. */
+int port_player_body(void);
+/* port_weapon_ready(): 1 while the right arm and the held weapon stay in view at rest, held ready at the lower right
+   (settings.json's mods.weapon_ready, the player menu's Gameplay tab; on by default). Read by game/weapon_ready.c. */
+int port_weapon_ready(void);
+/* port_turn_speed(): how many times the PS2's speed the player turns with the keys, the d-pad and the sticks, 1 by
+   default (settings.json's mods.turn_speed in percent, the player menu's Controls tab). The mouse has its own
+   sensitivity. Read by the patched player/player_update.c (Player_Move). */
+float port_turn_speed(void);
+#define PORT_TURN_SPEED_LOW 50   /* mods.turn_speed's range, in percent */
+#define PORT_TURN_SPEED_HIGH 300
 /* port_instant_smith(): 1 while the smith's restoring and upgrading are done at once: the item is not left with him
    (nor taken off), so there is nothing to come back for, and he asks gold in place of the wait (settings.json's
    mods.instant_smith, the Gameplay page; off by default). Items left with him before keep their wait. */

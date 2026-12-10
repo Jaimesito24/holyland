@@ -6,6 +6,7 @@
 
 #include "cJSON.h"
 #include "port/hud_fade.h"
+#include "port/hud_layout.h"
 #include "port/platform.h"
 #include "port/settings.h"
 
@@ -56,6 +57,9 @@ static float alpha_at(unsigned long long now) {
 }
 
 float port_hud_fade_alpha(void) {
+    if (port_hud_editing()) {
+        return 1.0f; /* (the HUD layout editor: every piece seen whole while it is placed) */
+    }
     return alpha_at(port_vblank_count());
 }
 

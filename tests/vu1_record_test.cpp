@@ -13,9 +13,6 @@
 #include <fenv.h>
 #include <math.h>
 #include <stdarg.h>
-#if defined(__x86_64__) || defined(__i386__)
-#include <xmmintrin.h>
-#endif
 #include <stdio.h>
 #include <string.h>
 

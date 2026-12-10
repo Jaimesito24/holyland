@@ -13,6 +13,9 @@
 //
 // The menu makes the game's own menu sounds (port/include/port/menu_sounds.h): the model's cue for each input
 // (menu_model.hpp), confirm when the menu opens and back when it closes.
+//
+// The Interface section's Edit HUD Layout closes the menu and opens the HUD layout editor (hud_editor.hpp) over the
+// game, which holds still under it; while it is open it has all the input and the menu draws it.
 #include <SDL3/SDL.h>
 
 #include <RmlUi/Core.h>
@@ -32,6 +35,7 @@
 
 #include "emulator_saves.hpp"
 #include "game_menu_art.hpp"
+#include "hud_editor.hpp"
 #include "menu_model.hpp"
 #include "key_glyphs.hpp"
 #include "pad_glyphs.hpp"
@@ -161,6 +165,9 @@ struct Menu {
     bool in_setup = false;     // the setup shows, in place of the settings
     bool setup_wanted = false; // Run setup again was chosen: the setup opens once the press is done
     bool close_wanted = false; // a row asked the menu to close (Report an Issue): it closes once the press is done
+    bool hud_edit_wanted = false; // Edit HUD Layout was chosen: the menu closes and the editor opens once it is done
+    // the HUD layout editor (PLAN 7.13): its own document over the menu's, shown while the game is held for it
+    ui::HudEditor hud_editor;
     PointerEvents pointer;
     Rml::Context *context = nullptr;
     Rml::ElementDocument *document = nullptr;
@@ -386,6 +393,13 @@ void end_setup() {
     }
 }
 
+// Edit HUD Layout chosen: the menu closes and the editor asks the game to hold for it
+void start_hud_edit() {
+    menu.hud_edit_wanted = false;
+    set_open(false);
+    menu.hud_editor.start();
+}
+
 void press(ui::MenuInput input) {
     menu.scroll_wanted = true;
     if (menu.in_setup) {
@@ -404,6 +418,9 @@ void press(ui::MenuInput input) {
     if (menu.close_wanted) {
         menu.close_wanted = false;
         set_open(false);
+    }
+    if (menu.hud_edit_wanted) {
+        start_hud_edit();
     }
 }
 
@@ -510,6 +527,9 @@ void PointerEvents::ProcessEvent(Rml::Event &event) {
     if (menu.close_wanted) {
         menu.close_wanted = false;
         set_open(false);
+    }
+    if (menu.hud_edit_wanted) {
+        start_hud_edit();
     }
     menu.scroll_wanted = false;
 }
@@ -1150,6 +1170,7 @@ extern "C" void port_player_ui_init(void *sdl_window) {
     menu.document->AddEventListener(Rml::EventId::Mousedown, &menu.pointer);
     menu.document->Show();
     menu.profiler.load(*menu.context); // (without it, no profiler; the menu all the same)
+    menu.hud_editor.load(*menu.context); // (without it, no HUD layout editor; the menu all the same)
     menu.model.open_at(0);
     ui::mods_tab_start(); // the Mods tab from the mod list (port/ui/mods_rows.cpp)
     menu.ready = true;
@@ -1182,6 +1203,9 @@ extern "C" int port_player_ui_event(const void *sdl_event) {
         }
     }
     hint_follows(event);
+    if (menu.hud_editor.busy()) {
+        return menu.hud_editor.event(event, menu.pixels_per_unit) ? 1 : 0; // (all its input, F1 its Done)
+    }
     if (menu.profiler.event(event)) {
         menu.document->PullToFront(); // (the menu stays over the profiler)
         return 1;
@@ -1298,7 +1322,8 @@ extern "C" int port_player_ui_visible(void) {
     poll_mods();
     // (a hint waiting for the start of play: port_player_ui_draw watches for it)
     return menu.ready && (menu.open || menu.hint.waiting || hint_opacity() > 0.0f || !notice_now().empty() ||
-                          !building_now().empty() || menu.profiler.shown() || port_mod_page_open() != nullptr);
+                          !building_now().empty() || menu.profiler.shown() || menu.hud_editor.busy() ||
+                          port_mod_page_open() != nullptr);
 }
 
 extern "C" void *port_player_ui_context(void) {
@@ -1326,6 +1351,11 @@ extern "C" int port_player_ui_show(const char *tab_id) {
     std::string_view spec = tab_id;
     size_t colon = spec.find(':');
     std::string target(spec.substr(0, colon));
+    if (target == "hud-edit") { // the HUD layout editor, as its row opens it (in play)
+        menu.in_setup = false;
+        start_hud_edit();
+        return 1;
+    }
     if (target.rfind("setup-", 0) == 0) {
         int page = setup_page_of(target.substr(6));
         if (page < 0) {
@@ -1386,6 +1416,14 @@ extern "C" void port_player_ui_close(void) {
     menu.close_wanted = menu.ready && menu.open; // (once the press that chose it is done, as Run setup again)
 }
 
+extern "C" void port_player_ui_hud_edit(void) {
+    menu.hud_edit_wanted = menu.ready; // (once the press that chose it is done: press, PointerEvents)
+}
+
+extern "C" int port_player_ui_hud_editing(void) {
+    return menu.ready && menu.hud_editor.busy();
+}
+
 extern "C" void port_player_ui_notice(const char *text, unsigned ms) {
     std::lock_guard<std::mutex> hold(notice.lock);
     notice.text = text != nullptr ? text : "";
@@ -1412,6 +1450,7 @@ extern "C" void port_player_ui_cannot_draw(void) {
     if (menu.ready) {
         std::fprintf(stderr, "[ui] the menu cannot be drawn: it is stopped (no F1 menu, no first-start setup)\n");
     }
+    menu.hud_editor.stop();
     menu.open = false;
     menu.in_setup = false;
     quit();
@@ -1456,6 +1495,9 @@ extern "C" void port_player_ui_draw(int width, int height) {
     menu.context->SetDimensions(Rml::Vector2i(width, height));
     menu.context->SetDensityIndependentPixelRatio(dp);
     menu.profiler.update();
+    if (menu.hud_editor.busy()) {
+        menu.hud_editor.update(width, height);
+    }
     HlUiSize size = {width, height};
     bool page = port_mod_page_open() != nullptr;
     if (page) { // a mod's page, the menu hidden under it

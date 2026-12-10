@@ -376,6 +376,17 @@ void load_cache() {
     }
     // (Granite copies what it is given; its own check, the cache's UUID and hash, may refuse it and start empty)
     if (!device.init_pipeline_cache(payload, payload_size)) {
+#ifdef __APPLE__
+        // (MoltenVK refuses a whole cache, VK_ERROR_INITIALIZATION_FAILED, where a shader in it fails to compile again,
+        // as one Metal could not compile the run before does; other drivers drop data they cannot use. Started empty:
+        // with no Vulkan pipeline cache, Granite's save takes the pipeline binaries' way, and MoltenVK has no
+        // vkGetPipelineKeyKHR: the game crashed at exit)
+        if (payload && device.init_pipeline_cache(nullptr, 0)) {
+            fprintf(stderr, "[pcr] pipeline cache %s refused by the driver: started afresh\n", store.cache_path.c_str());
+            store.cache_state = "new";
+            return;
+        }
+#endif
         store.cache_state = "none (no Vulkan pipeline cache made)";
         return;
     }

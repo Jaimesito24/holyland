@@ -107,6 +107,11 @@ typedef struct {
                               on by default) */
     int item_categories;   /* the menu's Item line lists categories first (port_item_categories; off by default) */
     int detailed_notices;  /* notices say what changed (port_detailed_notices; off by default) */
+    int dialogue_bottom;   /* conversations at the bottom, centred, the picture not darkened (port_dialogue_bottom; off by default) */
+    int player_body;       /* legs and feet under the player when looking down (port_player_body; off by default) */
+    int weapon_ready;      /* the arm and weapon always in view, held ready (port_weapon_ready; on by default) */
+    int turn_speed;        /* the keys', d-pad's and sticks' turning, in percent of the PS2's, PORT_TURN_SPEED_LOW to
+                              PORT_TURN_SPEED_HIGH (port_turn_speed; 100 by default) */
     int attack_tracking;   /* an enemy's attack turns at you this much faster before it strikes, in hundredths, or
                               PORT_ATTACK_TRACKING_AUTO (port_attack_tracking_scale; 100, the PS2's, by default) */
     int sidestep_room;     /* the percent of the PS2's room to sidestep an enemy's attack that its wind-up's turning
@@ -140,8 +145,9 @@ void port_settings_changed(void);
 /* (once a vblank, the game's thread) writes settings.json if it changed a while ago */
 void port_settings_poll(void);
 void port_settings_save(void);
-/* The user's data folder: KF4_DATA_DIR, else %APPDATA%\holyland on Windows, $XDG_DATA_HOME/holyland
-   (or ~/.local/share/holyland) elsewhere (port/include/port/data_dir.h). Made when first written to. */
+/* The user's data folder: KF4_DATA_DIR, else %APPDATA%\holyland on Windows, ~/Library/Application Support/holyland
+   on macOS, $XDG_DATA_HOME/holyland (or ~/.local/share/holyland) elsewhere (port/include/port/data_dir.h). Made when
+   first written to. */
 const char *port_data_dir(void);
 /* settings.json's path */
 const char *port_settings_path(void);

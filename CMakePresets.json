@@ -28,7 +28,7 @@
     },
     {
       "name": "macos-clang",
-      "displayName": "macOS (Apple Silicon), Apple's clang (docs/port/MACOS.md)",
+      "displayName": "macOS (Apple Silicon), Apple clang; SDL3 and MoltenVK from Homebrew",
       "inherits": "base",
       "cacheVariables": { "CMAKE_C_COMPILER": "clang", "CMAKE_CXX_COMPILER": "clang++", "KF4_FRAME_POINTERS": "ON" }
     },

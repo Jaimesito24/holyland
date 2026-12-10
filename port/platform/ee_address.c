@@ -67,9 +67,32 @@ static void find_sections(void) {
     }
 }
 #elif defined(__APPLE__)
-/* macOS: an image's segments, from its Mach-O header, as Linux lists its PT_LOADs; not __PAGEZERO (4 GiB of
-   nothing) nor __LINKEDIT (the loader's tables). The header is the start of __TEXT, so the slide (ASLR's) is where
-   the header is less where __TEXT asked to be. */
+/* macOS: the program's segments (__TEXT, __DATA_CONST, __DATA), from its Mach-O load commands; not __PAGEZERO (the
+   unmapped first 4 GB) or __LINKEDIT (the linker's tables) */
+static void find_sections(void) {
+    const struct mach_header_64 *header = (const struct mach_header_64 *)_dyld_get_image_header(0);
+    const struct load_command *command = (const struct load_command *)(header + 1);
+    uintptr_t slide = (uintptr_t)_dyld_get_image_vmaddr_slide(0);
+    uint32_t i;
+
+    for (i = 0; i < header->ncmds; i++) {
+        if (command->cmd == LC_SEGMENT_64) {
+            const struct segment_command_64 *segment = (const struct segment_command_64 *)command;
+
+            if (strncmp(segment->segname, SEG_PAGEZERO, sizeof(segment->segname)) != 0 &&
+                strncmp(segment->segname, SEG_LINKEDIT, sizeof(segment->segname)) != 0) {
+                uintptr_t start = slide + (uintptr_t)segment->vmaddr;
+
+                add_region(start, start + (uintptr_t)segment->vmsize);
+            }
+        }
+        command = (const struct load_command *)((const char *)command + command->cmdsize);
+    }
+}
+
+/* macOS: a loaded image's segments (a mod's plugin: port_address_add_module), from its Mach-O header, as Linux lists
+   its PT_LOADs; not __PAGEZERO (4 GiB of nothing) nor __LINKEDIT (the loader's tables). The header is the start of
+   __TEXT, so the slide (ASLR's) is where the header is less where __TEXT asked to be. */
 static void add_image_segments(const struct mach_header_64 *mh) {
     const struct load_command *lc = (const struct load_command *)(mh + 1);
     intptr_t slide = 0;
@@ -92,12 +115,6 @@ static void add_image_segments(const struct mach_header_64 *mh) {
         }
         add_region((uintptr_t)(seg->vmaddr + slide), (uintptr_t)(seg->vmaddr + slide + seg->vmsize));
     }
-}
-
-static void find_sections(void) {
-    extern const struct mach_header_64 _mh_execute_header;
-
-    add_image_segments(&_mh_execute_header);
 }
 #else
 static int add_program_segments(struct dl_phdr_info *info, size_t size, void *data) {

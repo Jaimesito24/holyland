@@ -26,12 +26,14 @@ extern "C" {
 #include "port/automap.h"
 #include "port/controls.h"
 #include "port/host.h"
+#include "port/hud_layout.h"
 #include "port/hud_fade.h"
 #include "port/platform.h"
 #include "port/player_ui.h"
 }
 
 #include "automap_view.h"
+#include "stats_menus.h"
 
 namespace {
 
@@ -47,10 +49,13 @@ ImU32 fade(ImU32 c, float alpha) {
     return (c & 0x00FFFFFFu) | ((ImU32)((float)(c >> 24) * alpha) << 24);
 }
 
+// The map is drawn like a map on parchment (asked 2026-12-02): the blank sheet a darker parchment, the floors a lighter
+// one (floor_colour), walls and edges in sepia ink, water, lava, poison and acid as washes, the void a dark wash hatched
+// in ink. Mid tones: the minimap sits over a dark game.
 struct Palette {
-    ImU32 wall = col(215, 200, 160), water = col(50, 88, 140, 0.92f), fire = col(215, 75, 20, 0.95f);
-    ImU32 poison = col(80, 150, 55, 0.92f), hurt = col(165, 60, 150, 0.92f);
-    ImU32 death = col(46, 46, 50, 0.92f), hatch = col(78, 78, 84, 0.9f);
+    ImU32 wall = col(46, 32, 22), water = col(84, 122, 150), fire = col(176, 72, 36);
+    ImU32 poison = col(102, 132, 60), hurt = col(136, 80, 126);
+    ImU32 death = col(74, 58, 44), hatch = col(36, 25, 17, 0.9f), sheet = col(104, 88, 64);
     ImU32 door = col(190, 120, 50), locked = col(210, 60, 50), chest = col(230, 170, 60), found_door = col(90, 200, 140);
     ImU32 person = col(255, 60, 170), outline = col(0, 0, 0, 0.8f), save = col(80, 220, 230);
     ImU32 exit = col(250, 250, 255), secret = col(170, 90, 220), item = col(250, 220, 90);
@@ -60,6 +65,13 @@ struct Palette {
     ImU32 text = col(240, 230, 210), frame = col(200, 180, 130);
 };
 const Palette palette;
+
+// the automap's words in the game's own Mincho, as in the player menu (already among the overlay's fonts, for the stats
+// mod: stats_menus_font), else ImGui's own
+ImFont *map_font() {
+    ImFont *f = stats_menus_font();
+    return f != nullptr ? f : ImGui::GetFont();
+}
 
 // Screen up is the world's +z, as on the game's own picture maps (the Caretaker's Map puts the player at
 // y = 273 - z * k: MapViewer_LocateOnCaretakersMap); the King's Map turns with the player instead.
@@ -99,6 +111,10 @@ long long view_level_seed; // and the cell its slice grows from
 bool view_level_set; // view_level_y is worked out
 bool test_level_read;
 int test_level;      // KF4_AUTOMAP_LEVEL: the level the test picture of the full map shows
+float test_zoom;     // KF4_AUTOMAP_ZOOM=zoom[,x,z]: the test picture's zoom, centred on the player or on x, z (1 or
+                     // less: fitted)
+float test_zoom_x, test_zoom_z;
+bool test_zoom_at;
 
 // the colours of the cells, kept while nothing they depend on changes
 struct Cache {
@@ -113,6 +129,8 @@ struct Cache {
     std::vector<uint8_t> fog;   // cells not drawn that hold a floor not seen yet: the fog's frontier, no edge
     std::vector<uint8_t> level; // 1: what the cell shows is of the slice
     std::vector<int16_t> shown_y; // the height of what the cell shows (NO_Y: nothing)
+    std::vector<uint8_t> cross_x; // where the outline crosses from the cell's centre to the next in x, 0 to 255
+    std::vector<uint8_t> cross_z; // and in z (smooth_outlines; only where their colours differ)
     int x0, z0, x1, z1;         // what is drawn, in cells (x1 < x0: nothing)
     int py = 0;                 // the height of the level shown
     unsigned walls = 0;         // hidden_walls_key of the markers it was made with
@@ -137,27 +155,28 @@ bool layer_visible(const PortAutomapPlan *p, size_t cell, int n) {
     return port_automap.reveal || (p->seen[cell] & (1u << n));
 }
 
+// a floor: parchment, darker the lower it is than the player (and a little lighter higher), in 9 steps
 ImU32 floor_colour(int y, int py) {
     int d = y - py; // positive is lower
     int step = (int)std::lround((double)d / 350.0);
     step = step < -4 ? -4 : step > 4 ? 4 : step;
-    int k = -step * 7;
-    auto clamp = [](int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; };
-    return col(clamp(78 + k, 20, 150), clamp(70 + k, 18, 140), clamp(56 + k, 14, 120), 0.9f);
+    int k = step > 0 ? -step * 13 : -step * 8;
+    return col(184 + k, 164 + k, 124 + k);
 }
 
-// a colour of another level than the one shown: greyed and darkened, the more the further it is; a hazard
-// (water, lava, poison) keeps more of its colour, to be told apart still
+// a colour of another level than the one shown: faded toward the sheet, like pencil, the more the further it is; a
+// hazard (water, lava, poison) keeps more of its colour, to be told apart still
 ImU32 other_level(ImU32 c, int dy, bool hazard) {
-    float k = dy < 700 ? 0.62f : dy < 1400 ? 0.5f : 0.4f, keep = hazard ? 0.75f : 0.45f;
+    float k = dy < 700 ? 0.42f : dy < 1400 ? 0.34f : 0.26f;
     if (hazard)
-        k = k + (1.0f - k) * 0.35f;
+        k = k + 0.2f;
     float r = (float)(c & 0xFF), g = (float)((c >> 8) & 0xFF), b = (float)((c >> 16) & 0xFF);
     float grey = (r + g + b) / 3.0f;
-    r = (grey + (r - grey) * keep) * k;
-    g = (grey + (g - grey) * keep) * k;
-    b = (grey + (b - grey) * keep) * k;
-    return IM_COL32((int)r, (int)g, (int)b, (int)(c >> 24));
+    r = grey + (r - grey) * 0.6f;
+    g = grey + (g - grey) * 0.6f;
+    b = grey + (b - grey) * 0.6f;
+    float sr = 104.0f, sg = 88.0f, sb = 64.0f; // (the sheet)
+    return IM_COL32((int)(sr + (r - sr) * k), (int)(sg + (g - sg) * k), (int)(sb + (b - sb) * k), (int)(c >> 24));
 }
 
 // the slice at height y: the layers connected to the seeds (the layers within CLIMB of y in the seed cell
@@ -420,6 +439,67 @@ void rebuild_cache(const PortAutomapPlan *p, int py, long long seed_cell) {
     hide_doorways(p);
 }
 
+// ---- Smooth outlines (asked 2026-12-02) ----------------------------------------------------------------------------
+// Marching squares on the cells' colours, so that stair-steps read as straight or curved lines. The squares are the ones
+// between four cells' centres. A square of one colour is filled whole (in runs); in another, each side between two
+// colours is crossed by the outline at a point between the two centres, and each colour fills the part of the square
+// from its corners to the crossings beside them and the crossings' middle. Where colour X meets Y, the crossing is where
+// X's share of the cells around (weighted 1 2 1 / 2 4 2 / 1 2 1) less Y's share is zero, from one centre to the other:
+// a straight side stays on the cells' line, a staircase of cells leans into a slope, a ragged cave wall into a curve;
+// it is kept between 0.15 and 0.85 of the way. Where two colours meet only at a corner (a saddle), the higher ranked goes
+// through and the other's two corners are cut off at the sides' middles: walls, then floors (and water, lava), then the
+// void, then nothing; the level shown before the others; then by colour, so both sides agree.
+uint64_t cut_rank(const PortAutomapPlan *p, int i, int j) {
+    if (i < 0 || j < 0 || i >= p->width || j >= p->height)
+        return 0;
+    size_t c = (size_t)j * p->width + i;
+    if (cache.colours[c] == 0)
+        return 0;
+    unsigned kind = cache.chasm[c] ? 1 : cache.open[c] ? 2 : 3;
+    return ((uint64_t)(kind * 2 + cache.level[c]) << 32) | cache.colours[c];
+}
+
+ImU32 colour_of(const PortAutomapPlan *p, int i, int j) {
+    return i >= 0 && j >= 0 && i < p->width && j < p->height ? cache.colours[(size_t)j * p->width + i] : 0;
+}
+
+// colour x's share of the cells round (i, j), weighted, less colour y's
+float share(const PortAutomapPlan *p, int i, int j, ImU32 x, ImU32 y) {
+    static const int w[3] = {1, 2, 1};
+    int sum = 0;
+    for (int dj = -1; dj <= 1; dj++)
+        for (int di = -1; di <= 1; di++) {
+            ImU32 c = colour_of(p, i + di, j + dj);
+            sum += c == x ? w[di + 1] * w[dj + 1] : c == y ? -w[di + 1] * w[dj + 1] : 0;
+        }
+    return (float)sum / 16.0f;
+}
+
+// how far from cell (i, j)'s centre toward cell (i + di, j + dj)'s the outline crosses, of the way
+float crossing(const PortAutomapPlan *p, int i, int j, int di, int dj) {
+    ImU32 x = colour_of(p, i, j), y = colour_of(p, i + di, j + dj);
+    float gp = share(p, i, j, x, y), gq = share(p, i + di, j + dj, x, y), t = 0.5f;
+    if (gp > 0.0f && gq < 0.0f)
+        t = gp / (gp - gq);
+    return t < 0.15f ? 0.15f : t > 0.85f ? 0.85f : t;
+}
+
+void smooth_outlines(const PortAutomapPlan *p) {
+    size_t cells = (size_t)p->width * p->height;
+    cache.cross_x.assign(cells, 128);
+    cache.cross_z.assign(cells, 128);
+    for (int j = cache.z0 - 1; j <= cache.z1 + 1 && cache.x1 >= cache.x0; j++)
+        for (int i = cache.x0 - 1; i <= cache.x1 + 1; i++) {
+            if (i < 0 || j < 0 || i >= p->width || j >= p->height)
+                continue;
+            size_t c = (size_t)j * p->width + i;
+            if (colour_of(p, i, j) != colour_of(p, i + 1, j))
+                cache.cross_x[c] = (uint8_t)(crossing(p, i, j, 1, 0) * 255.0f + 0.5f);
+            if (colour_of(p, i, j) != colour_of(p, i, j + 1))
+                cache.cross_z[c] = (uint8_t)(crossing(p, i, j, 0, 1) * 255.0f + 0.5f);
+        }
+}
+
 // the level n steps up (n > 0) or down (n < 0) from the slice at y grown from seed_cell: each step the
 // nearest floor seen in that direction, not of the slice before, whose own slice is more than a scrap
 // (LEVEL_CELLS layers not shown before), and its cell, the next slice's seed; where there is none, as far
@@ -498,6 +578,7 @@ const PortAutomapPlan *current_plan(const PortAutomapPlan *p, const PortAutomapP
     if (cache.version != p->version || cache.map != p->map || cache.band != band || cache.reveal != port_automap.reveal ||
         !same_slice || cache.walls != walls) {
         rebuild_cache(p, py, seed);
+        smooth_outlines(p);
         cache.walls = walls;
         cache.version = p->version;
         cache.map = p->map;
@@ -537,30 +618,8 @@ void draw_cells(ImDrawList *dl, const PortAutomapPlan *p, const View &v, ImVec2 
     i1 = i1 >= p->width ? p->width - 1 : i1;
     j1 = j1 >= p->height ? p->height - 1 : j1;
     float px = v.s * PORT_AUTOMAP_CELL; // a cell's side in pixels
-    for (int j = j0; j <= j1; j++) {
-        size_t row = (size_t)j * p->width;
-        int run = -1;
-        ImU32 run_col = 0;
-        for (int i = i0; i <= i1 + 1; i++) {
-            ImU32 c = i <= i1 ? cache.colours[row + i] : 0;
-            if (c != run_col || i > i1) {
-                if (run_col != 0 && run >= 0) {
-                    ImVec2 a = cell_corner(v, p, run, j), b = cell_corner(v, p, i, j + 1);
-                    dl->AddRectFilled(ImVec2(std::fmin(a.x, b.x), std::fmin(a.y, b.y)),
-                                      ImVec2(std::fmax(a.x, b.x), std::fmax(a.y, b.y)), fade(run_col, alpha));
-                }
-                run = i;
-                run_col = c;
-            }
-        }
-        // the void, hatched once a cell is big enough to show it
-        if (px >= 4.0f)
-            for (int i = i0; i <= i1; i++)
-                if (cache.chasm[row + i] && ((i + j) & 3) == 0) {
-                    ImVec2 a = cell_corner(v, p, i, j), b = cell_corner(v, p, i + 1, j + 1);
-                    dl->AddLine(a, b, fade(palette.hatch, alpha * (cache.level[row + i] ? 1.0f : 0.45f)), std::fmax(1.0f, px * 0.25f));
-                }
-    }
+    // a place on the plan, in cells (fractions too: a cell's centre is i + 1/2, j + 1/2), on the screen
+    auto at = [&](float i, float j) { return v.at(p->x0 + i * PORT_AUTOMAP_CELL, p->z0 + j * PORT_AUTOMAP_CELL); };
     auto inside = [&](int i, int j) { return i >= 0 && j >= 0 && i < p->width && j < p->height; };
     auto drawn = [&](int i, int j) { return inside(i, j) && cache.colours[(size_t)j * p->width + i] != 0; };
     auto in_slice = [&](int i, int j) { return drawn(i, j) && cache.level[(size_t)j * p->width + i]; };
@@ -569,6 +628,125 @@ void draw_cells(ImDrawList *dl, const PortAutomapPlan *p, const View &v, ImVec2 
         int ya = cache.shown_y[(size_t)aj * p->width + ai], yb = cache.shown_y[(size_t)bj * p->width + bi];
         return ya == PORT_AUTOMAP_NO_Y || yb == PORT_AUTOMAP_NO_Y || std::abs(ya - yb) > CLIMB;
     };
+    // an edge drawn between two cells: the floor against nothing at all (no floor, no wall), and the slice's floor
+    // against another level's
+    auto open = [&](int i, int j) { return inside(i, j) && cache.open[(size_t)j * p->width + i]; };
+    auto edge_between = [&](int ai, int aj, int bi, int bj) {
+        return (open(ai, aj) && !drawn(bi, bj)) || (open(bi, bj) && !drawn(ai, aj)) ||
+               (open(ai, aj) && in_slice(ai, aj) && drawn(bi, bj) && !in_slice(bi, bj) && step(ai, aj, bi, bj)) ||
+               (open(bi, bj) && in_slice(bi, bj) && drawn(ai, aj) && !in_slice(ai, aj) && step(ai, aj, bi, bj));
+    };
+    // where the outline crosses from cell (ai, aj)'s centre to the next cell (bi, bj)'s (smooth_outlines), of the way
+    auto cross = [&](int ai, int aj, int bi, int bj) -> float {
+        int li = std::min(ai, bi), lj = std::min(aj, bj); // (the lower cell holds it)
+        float t = !inside(li, lj) ? crossing(p, li, lj, bi - ai > 0 || ai - bi > 0 ? 1 : 0, bj - aj > 0 || aj - bj > 0 ? 1 : 0)
+                  : (ai != bi ? cache.cross_x : cache.cross_z)[(size_t)lj * p->width + li] / 255.0f;
+        return (ai < bi || aj < bj) ? t : 1.0f - t;
+    };
+    static std::vector<ImVec4> edges; // the outline's pieces with an edge, drawn over the fills
+    edges.clear();
+
+    // the fills, square by square between the cells' centres: (gi, gj) is the corner the four cells share, the square's
+    // middle; its corners in order round it: the cells (gi - 1, gj - 1), (gi, gj - 1), (gi, gj), (gi - 1, gj).
+    // Unsmoothed, so no seams between the pieces.
+    ImDrawListFlags flags = dl->Flags;
+    dl->Flags &= ~ImDrawListFlags_AntiAliasedFill;
+    const int ci[4] = {-1, 0, 0, -1}, cj[4] = {-1, -1, 0, 0};
+    for (int gj = j0; gj <= j1 + 1; gj++) {
+        float run = 0.0f;
+        ImU32 run_col = 0;
+        auto flush = [&](float to) {
+            if (run_col != 0) {
+                ImVec2 a = at(run, (float)gj - 0.5f), b = at(to, (float)gj + 0.5f);
+                dl->AddRectFilled(ImVec2(std::fmin(a.x, b.x), std::fmin(a.y, b.y)), ImVec2(std::fmax(a.x, b.x), std::fmax(a.y, b.y)),
+                                  fade(run_col, alpha));
+            }
+            run_col = 0;
+        };
+        for (int gi = i0; gi <= i1 + 1; gi++) {
+            int ki[4], kj[4];
+            ImU32 l[4];
+            for (int k = 0; k < 4; k++) {
+                ki[k] = gi + ci[k];
+                kj[k] = gj + cj[k];
+                l[k] = colour_of(p, ki[k], kj[k]);
+            }
+            if (l[0] == l[1] && l[1] == l[2] && l[2] == l[3]) { // one colour: a run
+                if (l[0] != run_col) {
+                    flush((float)gi - 0.5f);
+                    run_col = l[0];
+                    run = (float)gi - 0.5f;
+                }
+                continue;
+            }
+            flush((float)gi - 0.5f);
+            ImVec2 corner[4], x[4];
+            bool saddle = l[0] == l[2] && l[1] == l[3];
+            for (int k = 0; k < 4; k++)
+                corner[k] = at((float)ki[k] + 0.5f, (float)kj[k] + 0.5f);
+            for (int k = 0; k < 4; k++) {
+                int n = (k + 1) & 3;
+                if (l[k] == l[n])
+                    continue;
+                float t = saddle ? 0.5f : cross(ki[k], kj[k], ki[n], kj[n]);
+                x[k] = ImVec2(corner[k].x + (corner[n].x - corner[k].x) * t, corner[k].y + (corner[n].y - corner[k].y) * t);
+            }
+            if (saddle) {
+                // the higher ranked colour goes through the middle; the other's two corners are cut off
+                int low = cut_rank(p, ki[0], kj[0]) > cut_rank(p, ki[1], kj[1]) ? 1 : 0;
+                ImVec2 mid = at((float)gi, (float)gj);
+                for (int k = low; k < 4; k += 2) {
+                    int before = (k + 3) & 3, after = (k + 1) & 3;
+                    if (l[k] != 0)
+                        dl->AddTriangleFilled(x[before], corner[k], x[k], fade(l[k], alpha));
+                    if (l[after] != 0) { // the high colour, from the middle: its corner and the cuts beside it
+                        dl->AddTriangleFilled(mid, x[k], corner[after], fade(l[after], alpha));
+                        dl->AddTriangleFilled(mid, corner[after], x[after], fade(l[after], alpha));
+                    }
+                    if (l[after] != 0 || l[k] != 0)
+                        dl->AddTriangleFilled(mid, x[before], x[k], fade(l[after], alpha));
+                    if (edge_between(ki[k], kj[k], ki[after], kj[after]))
+                        edges.push_back(ImVec4(x[before].x, x[before].y, x[k].x, x[k].y));
+                }
+                continue;
+            }
+            // each colour from the crossings' middle: the square's sides piece by piece, corner to crossing to corner
+            ImVec2 z(0.0f, 0.0f);
+            int m = 0;
+            for (int k = 0; k < 4; k++)
+                if (l[k] != l[(k + 1) & 3]) {
+                    z = ImVec2(z.x + x[k].x, z.y + x[k].y);
+                    m++;
+                }
+            z = ImVec2(z.x / (float)m, z.y / (float)m);
+            for (int k = 0; k < 4; k++) {
+                int n = (k + 1) & 3;
+                if (l[k] == l[n]) {
+                    if (l[k] != 0)
+                        dl->AddTriangleFilled(z, corner[k], corner[n], fade(l[k], alpha));
+                    continue;
+                }
+                if (l[k] != 0)
+                    dl->AddTriangleFilled(z, corner[k], x[k], fade(l[k], alpha));
+                if (l[n] != 0)
+                    dl->AddTriangleFilled(z, x[k], corner[n], fade(l[n], alpha));
+                if (edge_between(ki[k], kj[k], ki[n], kj[n]))
+                    edges.push_back(ImVec4(x[k].x, x[k].y, z.x, z.y));
+            }
+        }
+        flush((float)i1 + 1.5f);
+    }
+    dl->Flags = flags;
+    // the void, hatched once a cell is big enough to show it
+    if (px >= 4.0f)
+        for (int j = j0; j <= j1; j++)
+            for (int i = i0; i <= i1; i++) {
+                size_t c = (size_t)j * p->width + i;
+                if (cache.chasm[c] && ((i + j) & 3) == 0) {
+                    ImVec2 a = cell_corner(v, p, i, j), b = cell_corner(v, p, i + 1, j + 1);
+                    dl->AddLine(a, b, fade(palette.hatch, alpha * (cache.level[c] ? 1.0f : 0.45f)), std::fmax(1.0f, px * 0.25f));
+                }
+            }
     const int di[4] = {1, -1, 0, 0}, dj[4] = {0, 0, 1, -1};
     // the slice's shadow on the other levels: a dark band out from each edge where a cell of the slice
     // meets a cell of another level
@@ -597,42 +775,61 @@ void draw_cells(ImDrawList *dl, const PortAutomapPlan *p, const View &v, ImVec2 
                 }
             }
     }
-    // the edges of the floor against nothing at all (no floor, no wall), and of the slice's floor against
-    // another level's: a line, as runs. Not against the fog (a floor there not seen yet): the floor just
-    // stops there, open-ended, so it does not read as a wall where there is more to explore
-    float lw = std::fmax(1.0f, px * 0.3f);
-    auto open = [&](int i, int j) { return inside(i, j) && cache.open[(size_t)j * p->width + i]; };
-    auto nothing = [&](int i, int j) { return !drawn(i, j) && !(inside(i, j) && cache.fog[(size_t)j * p->width + i]); };
-    auto edge_between = [&](int ai, int aj, int bi, int bj) {
-        return (open(ai, aj) && nothing(bi, bj)) || (open(bi, bj) && nothing(ai, aj)) ||
-               (open(ai, aj) && in_slice(ai, aj) && drawn(bi, bj) && !in_slice(bi, bj) && step(ai, aj, bi, bj)) ||
-               (open(bi, bj) && in_slice(bi, bj) && drawn(ai, aj) && !in_slice(ai, aj) && step(ai, aj, bi, bj));
-    };
+    // the edges, rounded at their ends when the lines are thick (no notches where the pieces meet)
+    float lw = std::fmax(1.3f, px * 0.3f);
     ImU32 wall = fade(palette.wall, alpha);
-    for (int j = j0; j <= j1 + 1; j++) {
-        int start = -1;
-        for (int i = i0; i <= i1 + 1; i++) {
-            bool edge = i <= i1 && edge_between(i, j, i, j - 1);
-            if (edge && start < 0)
-                start = i;
-            if (!edge && start >= 0) {
-                dl->AddLine(cell_corner(v, p, start, j), cell_corner(v, p, i, j), wall, lw);
-                start = -1;
-            }
+    for (const ImVec4 &e : edges) {
+        dl->AddLine(ImVec2(e.x, e.y), ImVec2(e.z, e.w), wall, lw);
+        if (lw >= 2.5f) {
+            dl->AddCircleFilled(ImVec2(e.x, e.y), lw * 0.5f, wall, 8);
+            dl->AddCircleFilled(ImVec2(e.z, e.w), lw * 0.5f, wall, 8);
         }
     }
-    for (int i = i0; i <= i1 + 1; i++) {
-        int start = -1;
-        for (int j = j0; j <= j1 + 1; j++) {
-            bool edge = j <= j1 && edge_between(i, j, i - 1, j);
-            if (edge && start < 0)
-                start = j;
-            if (!edge && start >= 0) {
-                dl->AddLine(cell_corner(v, p, i, start), cell_corner(v, p, i, j), wall, lw);
-                start = -1;
+}
+
+// a faint mottling of the parchment, fixed to the map (it moves and zooms with it): soft blotches on a grid of PAPER
+// world units, each placed, sized and shaded by a hash of its place, most a little darker, some a little lighter; over
+// the fills, under the markers
+void draw_paper(ImDrawList *dl, const View &v, ImVec2 c0, ImVec2 c1, float alpha) {
+    const float PAPER = 700.0f;
+    float wx0 = v.world_x(c0.x), wx1 = v.world_x(c1.x), wz0 = v.world_z(c0.y), wz1 = v.world_z(c1.y);
+    if (wx0 > wx1)
+        std::swap(wx0, wx1);
+    if (wz0 > wz1)
+        std::swap(wz0, wz1);
+    int a0 = (int)std::floor(wx0 / PAPER) - 2, a1 = (int)std::ceil(wx1 / PAPER) + 1;
+    int b0 = (int)std::floor(wz0 / PAPER) - 2, b1 = (int)std::ceil(wz1 / PAPER) + 1;
+    if ((long long)(a1 - a0 + 1) * (b1 - b0 + 1) > 6000 || PAPER * v.s < 6.0f)
+        return; // (too fine to see)
+    for (int b = b0; b <= b1; b++)
+        for (int a = a0; a <= a1; a++) {
+            unsigned h = (unsigned)a * 73856093u ^ (unsigned)b * 19349663u;
+            h *= 2654435761u;
+            h ^= h >> 13;
+            h *= 2246822519u;
+            h ^= h >> 16;
+            float ox = (float)(h & 255) / 255.0f, oz = (float)((h >> 8) & 255) / 255.0f;
+            float size = (float)((h >> 16) & 255) / 255.0f, shade = (float)((h >> 24) & 255) / 255.0f;
+            ImVec2 at = v.at(((float)a + ox) * PAPER, ((float)b + oz) * PAPER);
+            float r = (0.5f + 0.75f * size) * PAPER * v.s;
+            bool light = shade > 0.78f;
+            ImU32 c = light ? col(255, 236, 190, (0.03f + 0.03f * shade) * alpha) : col(48, 30, 14, (0.04f + 0.05f * shade) * alpha);
+            // a soft blotch: a fan from its middle, fading to nothing at its rim
+            const int sides = 20;
+            ImVec2 uv = ImGui::GetFontTexUvWhitePixel();
+            dl->PrimReserve(sides * 3, sides + 1);
+            ImDrawIdx base = (ImDrawIdx)dl->_VtxCurrentIdx;
+            dl->PrimWriteVtx(at, uv, c);
+            for (int k = 0; k < sides; k++) {
+                float an = (float)k * 6.2831853f / (float)sides;
+                dl->PrimWriteVtx(ImVec2(at.x + std::cos(an) * r, at.y + std::sin(an) * r), uv, c & 0x00FFFFFFu);
+            }
+            for (int k = 0; k < sides; k++) {
+                dl->PrimWriteIdx(base);
+                dl->PrimWriteIdx((ImDrawIdx)(base + 1 + k));
+                dl->PrimWriteIdx((ImDrawIdx)(base + 1 + (k + 1) % sides));
             }
         }
-    }
 }
 
 // ---- Markers ----------------------------------------------------------------------------------------------
@@ -641,8 +838,34 @@ float text_size_for(float height) {
 }
 
 void text(ImDrawList *dl, ImVec2 at, float size, ImU32 c, const char *s) {
-    dl->AddText(ImGui::GetFont(), size, ImVec2(at.x + 1, at.y + 1), col(0, 0, 0, 0.9f), s);
-    dl->AddText(ImGui::GetFont(), size, at, c, s);
+    float o = std::fmax(1.0f, std::round(size / 18.0f)); // (the Mincho's strokes are thin)
+    dl->AddText(map_font(), size, ImVec2(at.x + o, at.y + o), col(0, 0, 0, 0.9f), s);
+    dl->AddText(map_font(), size, at, c, s);
+}
+
+// a letter centred on p by its own outline (the Mincho's capitals sit low in its line)
+void centred_letter(ImDrawList *dl, ImVec2 p, float size, ImU32 c, const char *s) {
+    ImFont *font = map_font();
+    ImFontBaked *baked = font->GetFontBaked(size);
+    const ImFontGlyph *g = baked != nullptr ? baked->FindGlyphNoFallback((ImWchar)(unsigned char)s[0]) : nullptr;
+    if (g == nullptr || baked->Size <= 0.0f) {
+        ImVec2 ext = font->CalcTextSizeA(size, FLT_MAX, 0.0f, s);
+        text(dl, ImVec2(p.x - ext.x * 0.5f, p.y - ext.y * 0.5f), size, c, s);
+        return;
+    }
+    float k = size / baked->Size;
+    text(dl, ImVec2(p.x - (g->X0 + g->X1) * 0.5f * k, p.y - (g->Y0 + g->Y1) * 0.5f * k), size, c, s);
+}
+
+// words on the map itself: ink, with a halo of light parchment so they read over walls and floors alike
+void map_label(ImDrawList *dl, ImVec2 at, float size, const char *s) {
+    float o = std::fmax(1.0f, std::round(size / 16.0f));
+    ImU32 halo = col(232, 216, 178, 0.8f);
+    for (int k = 0; k < 8; k++) {
+        static const float dx[8] = {-1, 0, 1, -1, 1, -1, 0, 1}, dy[8] = {-1, -1, -1, 0, 0, 1, 1, 1};
+        dl->AddText(map_font(), size, ImVec2(at.x + dx[k] * o, at.y + dy[k] * o), halo, s);
+    }
+    dl->AddText(map_font(), size, at, col(40, 27, 17), s);
 }
 
 // the first line of a marker's label
@@ -705,13 +928,13 @@ void draw_exit(ImDrawList *dl, const PortAutomapPlan *p, const View &v, const Po
     }
     if (full && on_level) { // (another level's way: faint, unlabelled, as its floor is)
         std::string label = first_line(m.text);
-        ImVec2 ext = ImGui::GetFont()->CalcTextSizeA(ts, FLT_MAX, 0.0f, label.c_str());
+        ImVec2 ext = map_font()->CalcTextSizeA(ts, FLT_MAX, 0.0f, label.c_str());
         ImVec2 at((lo.x + hi.x - ext.x) * 0.5f, hi.y + 3.0f);
         if (hi.x - lo.x < hi.y - lo.y)
             at = ImVec2(hi.x + 4.0f, (lo.y + hi.y - ext.y) * 0.5f);
         if (at.x + ext.x > c1.x)
             at.x = lo.x - 4.0f - ext.x;
-        text(dl, at, ts, palette.exit, label.c_str());
+        map_label(dl, at, ts, label.c_str());
     }
 }
 
@@ -935,8 +1158,8 @@ void draw_icon(ImDrawList *dl, const View &v, const PortAutomapMarker &m, float 
         float br = std::fmax(4.0f, r * 0.5f);
         dl->AddCircleFilled(bp, br, col(60, 160, 255), 12);
         float ts = br * 1.6f;
-        ImVec2 ext = ImGui::GetFont()->CalcTextSizeA(ts, FLT_MAX, 0.0f, "?");
-        dl->AddText(ImGui::GetFont(), ts, ImVec2(bp.x - ext.x * 0.5f, bp.y - ext.y * 0.5f), col(255, 255, 255), "?");
+        ImVec2 ext = map_font()->CalcTextSizeA(ts, FLT_MAX, 0.0f, "?");
+        dl->AddText(map_font(), ts, ImVec2(bp.x - ext.x * 0.5f, bp.y - ext.y * 0.5f), col(255, 255, 255), "?");
     }
 }
 
@@ -1085,6 +1308,142 @@ int pick_marker_of(const PortAutomapPlan *p, const View &v, ImVec2 mouse, float 
     return bi;
 }
 
+// ---- The full map's frames (asked 2026-12-02: "in theme with the game") --------------------------------------------
+// Built like the minimap's ring, after the game's HP gauge: brass lines, a dark maroon band, mottled blue-grey iron, dark
+// studs; the words in the player menu's colours (port/ui/res/kf4.rcss: text #dde3ec, dim #8790a0) and brass.
+const ImU32 BRASS = col(196, 170, 112), BRASS_DARK = col(112, 92, 56), BRASS_LIGHT = col(240, 215, 150);
+const ImU32 MAROON = col(78, 33, 36, 0.97f), EDGE = col(6, 7, 8, 0.9f), SHINE = col(255, 245, 220);
+const ImU32 WORDS = col(221, 227, 236), WORDS_DIM = col(135, 144, 160);
+
+// a piece of the iron: the ring's blue-grey, a shade picked by k
+ImU32 iron_shade(unsigned k, int bias) {
+    unsigned h = k * 2654435761u;
+    h ^= h >> 15;
+    int v = (int)(h % 29u) - 14 + bias;
+    return col(76 + v, 94 + v, 100 + v, 0.97f);
+}
+
+// a dark stud with a brass rim and a glint, as on the ring
+void draw_stud(ImDrawList *dl, ImVec2 p, float sr) {
+    dl->AddCircleFilled(p, sr, col(18, 18, 20), 12);
+    dl->AddCircle(p, sr, BRASS_DARK, 12, 1.0f);
+    dl->AddCircleFilled(ImVec2(p.x - sr * 0.35f, p.y - sr * 0.35f), sr * 0.3f, fade(SHINE, 0.7f), 8);
+}
+
+// the rectangle lo-hi grown by d, outlined
+void outline(ImDrawList *dl, ImVec2 lo, ImVec2 hi, float d, ImU32 c, float thickness) {
+    dl->AddRect(ImVec2(lo.x - d, lo.y - d), ImVec2(hi.x + d, hi.y + d), c, 0.0f, 0, thickness);
+}
+
+// a frame round the face lo-hi, band pixels wide outside it: (with maroon) a dark maroon band and a brass line, the
+// mottled iron (two rows of pieces, the outer a little lighter, as on the ring), brass at both edges; dark studs at the
+// corners and, with compass, brass N E S W in the middle of the sides (N, the map's top: the world's +z), studs at their
+// quarters and ticks between
+void draw_frame(ImDrawList *dl, ImVec2 lo, ImVec2 hi, float band, bool maroon, bool compass) {
+    float line = std::fmax(1.0f, band * 0.07f);
+    float iron = maroon ? band * 0.66f - line : band; // the iron's depth, out from the face
+    if (maroon) {
+        float d0 = iron + line, d1 = band;
+        dl->AddRectFilled(ImVec2(lo.x - d1, lo.y - d1), ImVec2(hi.x + d1, lo.y - d0), MAROON);
+        dl->AddRectFilled(ImVec2(lo.x - d1, hi.y + d0), ImVec2(hi.x + d1, hi.y + d1), MAROON);
+        dl->AddRectFilled(ImVec2(lo.x - d1, lo.y - d0), ImVec2(lo.x - d0, hi.y + d0), MAROON);
+        dl->AddRectFilled(ImVec2(hi.x + d0, lo.y - d0), ImVec2(hi.x + d1, hi.y + d0), MAROON);
+    }
+    // the iron: the top and bottom strips the full width (corners and all), the sides between them; pieces narrower
+    // along the band than across it, like the ring's
+    float piece = iron * 0.5f, length = iron * 0.3f;
+    unsigned seed = 0;
+    for (int row = 0; row < 2; row++) {
+        float d0 = piece * (float)row, d1 = piece * (float)(row + 1);
+        for (int side = 0; side < 4; side++) {
+            float from = side < 2 ? lo.x - d1 : lo.y - d0, to = side < 2 ? hi.x + d1 : hi.y + d0;
+            int n = std::max(1, (int)std::ceil((to - from) / length));
+            float step = (to - from) / (float)n;
+            for (int k = 0; k < n; k++, seed++) {
+                float a = from + step * (float)k, b = a + step;
+                ImVec2 q0 = side == 0   ? ImVec2(a, lo.y - d1)
+                            : side == 1 ? ImVec2(a, hi.y + d0)
+                            : side == 2 ? ImVec2(lo.x - d1, a)
+                                        : ImVec2(hi.x + d0, a);
+                ImVec2 q1 = side == 0   ? ImVec2(b, lo.y - d0)
+                            : side == 1 ? ImVec2(b, hi.y + d1)
+                            : side == 2 ? ImVec2(lo.x - d0, b)
+                                        : ImVec2(hi.x + d1, b);
+                dl->AddRectFilled(q0, q1, iron_shade(seed, row ? 6 : -4));
+            }
+        }
+    }
+    outline(dl, lo, hi, band - line * 0.5f, BRASS, line);
+    outline(dl, lo, hi, band + 0.5f, EDGE, 1.0f);
+    if (maroon)
+        outline(dl, lo, hi, iron + line * 0.5f, BRASS, line);
+    outline(dl, lo, hi, line * 0.5f, BRASS, line);
+    outline(dl, lo, hi, -0.5f, EDGE, 1.0f);
+    float mid = iron * 0.5f;
+    draw_stud(dl, ImVec2(lo.x - mid, lo.y - mid), iron * 0.4f);
+    draw_stud(dl, ImVec2(hi.x + mid, lo.y - mid), iron * 0.4f);
+    draw_stud(dl, ImVec2(hi.x + mid, hi.y + mid), iron * 0.4f);
+    draw_stud(dl, ImVec2(lo.x - mid, hi.y + mid), iron * 0.4f);
+    if (!compass)
+        return;
+    // along each side, at t from 0 to 1: the place on the iron's middle, and the way across the band
+    auto along = [&](int side, float t) {
+        return side == 0   ? ImVec2(lo.x + (hi.x - lo.x) * t, lo.y - mid)
+               : side == 1 ? ImVec2(hi.x + mid, lo.y + (hi.y - lo.y) * t)
+               : side == 2 ? ImVec2(lo.x + (hi.x - lo.x) * t, hi.y + mid)
+                           : ImVec2(lo.x - mid, lo.y + (hi.y - lo.y) * t);
+    };
+    for (int side = 0; side < 4; side++) {
+        draw_stud(dl, along(side, 0.25f), iron * 0.32f);
+        draw_stud(dl, along(side, 0.75f), iron * 0.32f);
+        for (int k = 1; k < 8; k += 2) {
+            ImVec2 p = along(side, (float)k / 8.0f), d = side == 0 || side == 2 ? ImVec2(0.0f, 1.0f) : ImVec2(1.0f, 0.0f);
+            float h = iron * 0.22f;
+            dl->AddLine(ImVec2(p.x - d.x * h, p.y - d.y * h), ImVec2(p.x + d.x * h, p.y + d.y * h), BRASS_DARK, line);
+        }
+    }
+    // the letters on dark discs rimmed in brass across the band, like the gauge's orb
+    static const char *const names[4] = {"N", "E", "S", "W"};
+    float disc = band * 0.62f, ts = disc * 1.25f;
+    for (int q = 0; q < 4; q++) {
+        ImVec2 p = along(q, 0.5f);
+        p = q == 0 ? ImVec2(p.x, lo.y - band * 0.5f)
+            : q == 1 ? ImVec2(hi.x + band * 0.5f, p.y)
+            : q == 2 ? ImVec2(p.x, hi.y + band * 0.5f)
+                     : ImVec2(lo.x - band * 0.5f, p.y);
+        dl->AddCircleFilled(p, disc + 1.0f, EDGE, 24);
+        dl->AddCircleFilled(p, disc, col(20, 20, 23), 24);
+        dl->AddCircle(p, disc - line * 0.5f, BRASS, 24, line);
+        dl->AddCircle(p, disc * 0.8f, BRASS_DARK, 24, 1.0f);
+        centred_letter(dl, p, ts, q == 0 ? BRASS_LIGHT : BRASS, names[q]);
+    }
+}
+
+// a soft shadow inside the face's edges, as if it lay under the frame
+void draw_face_shadow(ImDrawList *dl, ImVec2 lo, ImVec2 hi, float depth) {
+    ImU32 dark = col(34, 22, 12, 0.6f), clear = col(34, 22, 12, 0.0f);
+    dl->AddRectFilledMultiColor(lo, ImVec2(hi.x, lo.y + depth), dark, dark, clear, clear);
+    dl->AddRectFilledMultiColor(ImVec2(lo.x, hi.y - depth), hi, clear, clear, dark, dark);
+    dl->AddRectFilledMultiColor(lo, ImVec2(lo.x + depth, hi.y), dark, clear, clear, dark);
+    dl->AddRectFilledMultiColor(ImVec2(hi.x - depth, lo.y), hi, clear, dark, dark, clear);
+}
+
+// a small plate (the label, the buttons): dark, edged in brass, a hairline of iron inside and a dark line outside
+void draw_plate(ImDrawList *dl, ImVec2 lo, ImVec2 hi, ImU32 fill) {
+    dl->AddRectFilled(lo, hi, fill);
+    outline(dl, lo, hi, 1.0f, EDGE, 1.0f);
+    outline(dl, lo, hi, 0.0f, BRASS, 1.5f);
+    outline(dl, lo, hi, -2.5f, col(110, 128, 136, 0.55f), 1.0f);
+}
+
+// a brass rule from x0 to x1 at y, a small diamond in its middle
+void draw_rule(ImDrawList *dl, float x0, float x1, float y, float d) {
+    float m = (x0 + x1) * 0.5f;
+    dl->AddLine(ImVec2(x0, y), ImVec2(m - d * 1.8f, y), BRASS_DARK, 1.0f);
+    dl->AddLine(ImVec2(m + d * 1.8f, y), ImVec2(x1, y), BRASS_DARK, 1.0f);
+    dl->AddQuadFilled(ImVec2(m, y - d), ImVec2(m + d, y), ImVec2(m, y + d), ImVec2(m - d, y), BRASS);
+}
+
 // the marker under the mouse: the level's own first (where one of another level lies under it too, the one drawn
 // in full is meant), else another level's faint one
 int pick_marker(const PortAutomapPlan *p, const View &v, ImVec2 mouse, float reach) {
@@ -1106,9 +1465,9 @@ void draw_hover(ImDrawList *dl, const PortAutomapPlan *p, const View &v, ImVec2 
                       label);
         label = text;
     }
-    ImFont *font = ImGui::GetFont();
+    ImFont *font = map_font();
     ImVec2 ext = font->CalcTextSizeA(ts, FLT_MAX, ts * 26.0f, label);
-    float pad = ts * 0.4f;
+    float pad = ts * 0.55f;
     ImVec2 at(mouse.x + ts, mouse.y + ts * 0.6f);
     if (at.x + ext.x + pad > g1.x)
         at.x = mouse.x - ts - ext.x - pad;
@@ -1116,9 +1475,8 @@ void draw_hover(ImDrawList *dl, const PortAutomapPlan *p, const View &v, ImVec2 
         at.y = mouse.y - ext.y - pad * 2.0f;
     at.x = std::fmax(at.x, g0.x + pad);
     at.y = std::fmax(at.y, g0.y + pad);
-    dl->AddRectFilled(ImVec2(at.x - pad, at.y - pad), ImVec2(at.x + ext.x + pad, at.y + ext.y + pad), col(20, 17, 12, 0.92f), pad);
-    dl->AddRect(ImVec2(at.x - pad, at.y - pad), ImVec2(at.x + ext.x + pad, at.y + ext.y + pad), palette.frame, pad);
-    dl->AddText(font, ts, at, palette.text, label, nullptr, ts * 26.0f);
+    draw_plate(dl, ImVec2(at.x - pad, at.y - pad), ImVec2(at.x + ext.x + pad, at.y + ext.y + pad), col(10, 11, 13, 0.95f));
+    dl->AddText(font, ts, at, WORDS, label, nullptr, ts * 26.0f);
 }
 
 bool any_marker(int kind, int flags = 0) {
@@ -1142,39 +1500,20 @@ bool any_layer(const PortAutomapPlan *p, int kind) {
     return false;
 }
 
-// One line of the legend at `at`: its mark and its label
-void legend_entry(ImDrawList *dl, ImVec2 at, float ts, ImU32 c, const char *label, int shape) {
-    ImVec2 cc(at.x + ts * 0.5f, at.y + ts * 0.55f);
-    if (shape == 1)
-        dl->AddLine(ImVec2(cc.x - ts * 0.4f, cc.y), ImVec2(cc.x + ts * 0.4f, cc.y), c, std::fmax(2.0f, ts * 0.18f));
-    else if (shape == 2)
-        dl->AddRect(ImVec2(cc.x - ts * 0.35f, cc.y - ts * 0.3f), ImVec2(cc.x + ts * 0.35f, cc.y + ts * 0.3f), c, 0.0f, 0, std::fmax(1.5f, ts * 0.12f));
-    else if (shape == 3)
-        dl->AddCircleFilled(cc, ts * 0.3f, c, 12);
-    else if (shape == 4) { // faint: not there now
-        dl->AddCircleFilled(cc, ts * 0.3f, fade(c, 0.2f), 12);
-        dl->AddCircle(cc, ts * 0.3f, fade(c, 0.65f), 12, std::fmax(1.0f, ts * 0.08f));
-    }
-    else
-        dl->AddRectFilled(ImVec2(cc.x - ts * 0.35f, cc.y - ts * 0.3f), ImVec2(cc.x + ts * 0.35f, cc.y + ts * 0.3f), c);
-    text(dl, ImVec2(at.x + ts * 1.3f, at.y), ts, col(230, 220, 200), label);
-}
-
-// width: the room kept to the screen's edge. Some languages' labels are longer: the legend moves left as far as
-// its widest label needs, and the help's lines are wrapped to the room.
-void draw_legend(ImDrawList *dl, const PortAutomapPlan *p, ImVec2 at, float width, float ts) {
+// the legend in the face lo-hi of its frame: a heading, then an entry for each colour and mark the map shows, smaller
+// when they do not all fit
+void draw_legend(ImDrawList *dl, const PortAutomapPlan *p, ImVec2 lo, ImVec2 hi, float ts) {
     struct Entry {
-        ImU32 colour;
+        ImU32 c;
         const char *label;
         int shape;
-    };
-    Entry entries[40];
+    } list[40];
     int count = 0;
     auto entry = [&](ImU32 c, const char *label, int shape) {
-        if (count < int(sizeof(entries) / sizeof(entries[0])))
-            entries[count++] = {c, label, shape};
+        if (count < 40)
+            list[count++] = {c, label, shape};
     };
-    entry(col(78, 70, 56), port_own_text("Floor (darker is lower)"), 0);
+    entry(floor_colour(0, 0), port_own_text("Floor (darker is lower)"), 0);
     entry(palette.wall, port_own_text("Wall"), 0);
     if (any_layer(p, PORT_AUTOMAP_WATER))
         entry(palette.water, port_own_text("Water"), 0);
@@ -1229,29 +1568,109 @@ void draw_legend(ImDrawList *dl, const PortAutomapPlan *p, ImVec2 at, float widt
         entry(palette.item, port_own_text("Holds something (ring)"), 2);
     if (port_automap.hints)
         entry(col(60, 160, 255), port_own_text("Guide note (?)"), 3);
-    const float right = at.x + width;
+
+    ImFont *font = map_font();
+    float pad = ts * 0.7f, hs = ts * 1.15f;
+    ImVec2 head = font->CalcTextSizeA(hs, FLT_MAX, 0.0f, "Legend");
+    float y = lo.y + pad * 0.7f;
+    text(dl, ImVec2((lo.x + hi.x - head.x) * 0.5f, y), hs, BRASS_LIGHT, "Legend");
+    y += head.y + pad * 0.45f;
+    draw_rule(dl, lo.x + pad, hi.x - pad, y, ts * 0.22f);
+    y += pad * 0.8f;
+    // as large as fits the face, at most ts
     float widest = 0.0f;
-    for (int i = 0; i < count; i++)
-        widest = std::fmax(widest, ImGui::GetFont()->CalcTextSizeA(ts, FLT_MAX, 0.0f, entries[i].label).x);
-    at.x = std::fmin(at.x, right - ts * 1.8f - widest);
-    for (int i = 0; i < count; i++) {
-        legend_entry(dl, at, ts, entries[i].colour, entries[i].label, entries[i].shape);
-        at.y += ts * 1.2f;
+    for (int k = 0; k < count; k++)
+        widest = std::fmax(widest, font->CalcTextSizeA(ts, FLT_MAX, 0.0f, list[k].label).x);
+    float scale = 1.0f, room_h = hi.y - pad * 0.5f - y, room_w = hi.x - lo.x - pad * 2.0f;
+    if ((float)count * ts * 1.2f > room_h && count > 0)
+        scale = room_h / ((float)count * ts * 1.2f);
+    if ((ts * 1.3f + widest) * scale > room_w)
+        scale = room_w / (ts * 1.3f + widest);
+    float es = ts * scale;
+    ImVec2 at(lo.x + pad, y);
+    for (int k = 0; k < count; k++) {
+        ImU32 c = list[k].c;
+        ImVec2 cc(at.x + es * 0.5f, at.y + es * 0.55f);
+        ImVec2 s0(cc.x - es * 0.35f, cc.y - es * 0.3f), s1(cc.x + es * 0.35f, cc.y + es * 0.3f);
+        // (on a chip of the map's sheet, as on the map)
+        dl->AddRectFilled(ImVec2(cc.x - es * 0.5f, cc.y - es * 0.45f), ImVec2(cc.x + es * 0.5f, cc.y + es * 0.45f), palette.sheet);
+        if (list[k].shape == 1)
+            dl->AddLine(ImVec2(cc.x - es * 0.4f, cc.y), ImVec2(cc.x + es * 0.4f, cc.y), c, std::fmax(2.0f, es * 0.18f));
+        else if (list[k].shape == 2)
+            dl->AddRect(s0, s1, c, 0.0f, 0, std::fmax(1.5f, es * 0.12f));
+        else if (list[k].shape == 3)
+            dl->AddCircleFilled(cc, es * 0.3f, c, 12);
+        else if (list[k].shape == 4) { // faint: not there now
+            dl->AddCircleFilled(cc, es * 0.3f, fade(c, 0.2f), 12);
+            dl->AddCircle(cc, es * 0.3f, fade(c, 0.65f), 12, std::fmax(1.0f, es * 0.08f));
+        } else {
+            dl->AddRectFilled(s0, s1, c);
+            dl->AddRect(s0, s1, col(135, 144, 160, 0.45f));
+        }
+        text(dl, ImVec2(at.x + es * 1.3f, at.y), es, WORDS, list[k].label);
+        at.y += es * 1.2f;
     }
-    at.y += ts;
+}
+
+// the keys along the bottom, as in the player menu: each key in brass and what it does in grey, on lines centred between
+// x0 and x1 from y, made smaller when two lines are not enough
+void draw_keys(ImDrawList *dl, float x0, float x1, float y, float ts) {
     char key[64] = "M";
     int binding = port_controls_binding(ACTION_MAP, 0);
     if (binding != 0)
         port_controls_binding_label(binding, key, sizeof(key));
-    char help[768];
-    std::snprintf(help, sizeof(help),
-                  port_own_text("Scroll: zoom\nDrag: move\nRight click: fit\nPgUp/PgDn, Shift+scroll: other levels\nPoint "
-                                "at a marker for details\nClick a way: show that map\nBackspace: back, Home: your "
-                                "map\n%s or Escape closes the map"),
-                  key);
-    const float wrap = right - at.x - ts * 0.5f;
-    dl->AddText(ImGui::GetFont(), ts * 0.85f, ImVec2(at.x + 1, at.y + 1), col(0, 0, 0, 0.9f), help, nullptr, wrap);
-    dl->AddText(ImGui::GetFont(), ts * 0.85f, at, col(170, 160, 140), help, nullptr, wrap);
+    char close[80];
+    std::snprintf(close, sizeof(close), "%s / Esc", key);
+    const char *const items[][2] = {{"Scroll", "zoom"},
+                                    {"Drag", "move"},
+                                    {"Right click", "fit"},
+                                    {"PgUp / PgDn, Shift+scroll", "other levels"},
+                                    {"Point at a marker", "details"},
+                                    {"Click a way", "show that map"},
+                                    {"Backspace", "back"},
+                                    {"Home", "your map"},
+                                    {close, "close"}};
+    constexpr int n = (int)(sizeof(items) / sizeof(items[0]));
+    const char *sep = "   \xC2\xB7   "; // (a middle dot)
+    ImFont *font = map_font();
+    float width = x1 - x0, fs = ts;
+    int line_of[n];
+    float line_w[n];
+    int lines = 0;
+    for (int tries = 0; tries < 8; tries++, fs *= 0.92f) {
+        float gap = fs * 0.4f, sw = font->CalcTextSizeA(fs, FLT_MAX, 0.0f, sep).x, w = 0.0f;
+        lines = 0;
+        for (int k = 0; k < n; k++) {
+            float iw = font->CalcTextSizeA(fs, FLT_MAX, 0.0f, items[k][0]).x + gap +
+                       font->CalcTextSizeA(fs, FLT_MAX, 0.0f, items[k][1]).x;
+            if (k == 0 || w + sw + iw > width) {
+                if (k > 0)
+                    line_w[lines++] = w;
+                w = iw;
+            } else {
+                w += sw + iw;
+            }
+            line_of[k] = lines;
+        }
+        line_w[lines++] = w;
+        if (lines <= 2)
+            break;
+    }
+    float gap = fs * 0.4f, sw = font->CalcTextSizeA(fs, FLT_MAX, 0.0f, sep).x, lh = fs * 1.35f;
+    float x = 0.0f;
+    for (int k = 0; k < n; k++) {
+        int l = line_of[k];
+        if (k == 0 || line_of[k - 1] != l)
+            x = (x0 + x1 - line_w[l]) * 0.5f;
+        else {
+            text(dl, ImVec2(x, y + lh * (float)l), fs, BRASS_DARK, sep);
+            x += sw;
+        }
+        text(dl, ImVec2(x, y + lh * (float)l), fs, BRASS, items[k][0]);
+        x += font->CalcTextSizeA(fs, FLT_MAX, 0.0f, items[k][0]).x + gap;
+        text(dl, ImVec2(x, y + lh * (float)l), fs, WORDS_DIM, items[k][1]);
+        x += font->CalcTextSizeA(fs, FLT_MAX, 0.0f, items[k][1]).x;
+    }
 }
 
 // the picture's place, in ImGui's coordinates
@@ -1268,8 +1687,11 @@ void picture(int x, int y, int width, int height, ImVec2 &p0, ImVec2 &p1) {
 }
 
 // the minimap's square in the picture g0-g1, from the settings (also with it off): in the HUD's area, as the game's
-// gauges are (port_hud_fraction)
-void minimap_square(ImVec2 g0, ImVec2 g1, ImVec2 &lo, ImVec2 &hi) {
+// gauges are (port_hud_fraction); where the player put it with the HUD layout editor (port/include/port/hud_layout.h)
+// once moved. hud_box (when given): the square in the HUD area, in HUD pixels.
+void minimap_square(ImVec2 g0, ImVec2 g1, ImVec2 &lo, ImVec2 &hi, float *hud_box = nullptr) {
+    PortHudExtent area = port_hud_extent();
+    PortHudToWindow to = port_hud_to_window(area, g0.x, g0.y, g1.x - g0.x, g1.y - g0.y);
     float inset = (g1.x - g0.x) * (1.0f - port_hud_fraction()) * 0.5f;
     g0.x += inset;
     g1.x -= inset;
@@ -1281,6 +1703,154 @@ void minimap_square(ImVec2 g0, ImVec2 g1, ImVec2 &lo, ImVec2 &hi) {
     float top = corner == 0 ? g0.y + gh * 0.16f : bottom ? g1.y - side - margin : g0.y + gh * 0.22f;
     lo = ImVec2(right ? g1.x - side - margin : g0.x + margin, top);
     hi = ImVec2(lo.x + side, lo.y + side);
+    PortHudPlace place = port_hud_place(PORT_HUD_MINIMAP);
+    float w = side / to.ux, h = side / to.uy, x0 = (lo.x - to.x0) / to.ux, y0 = (lo.y - to.y0) / to.uy;
+    if (place.moved) {
+        port_hud_place_box(&place, area.width, w, h, &x0, &y0);
+        lo = ImVec2(to.x0 + x0 * to.ux, to.y0 + y0 * to.uy);
+        hi = ImVec2(lo.x + side, lo.y + side);
+    }
+    if (hud_box != nullptr) {
+        hud_box[0] = x0, hud_box[1] = y0, hud_box[2] = w, hud_box[3] = h;
+    }
+}
+
+// ---- The minimap's round face (asked 2026-12-02) ---------------------------------------------------------------
+// ImGui clips only to rectangles, so the minimap's map is drawn into a list of its own and copied into the picture's
+// with each triangle cut to the circle (Sutherland-Hodgman against a polygon of ROUND_SIDES sides just inside it),
+// colours and texture places carried along the cuts. The ring round it is drawn after the game's own HP gauge frame.
+constexpr int ROUND_SIDES = 96;
+constexpr float ROUND_PI = 3.14159265f;
+
+ImDrawVert mix(const ImDrawVert &a, const ImDrawVert &b, float t) {
+    ImDrawVert m;
+    m.pos = ImVec2(a.pos.x + (b.pos.x - a.pos.x) * t, a.pos.y + (b.pos.y - a.pos.y) * t);
+    m.uv = ImVec2(a.uv.x + (b.uv.x - a.uv.x) * t, a.uv.y + (b.uv.y - a.uv.y) * t);
+    m.col = 0;
+    for (int s = 0; s < 32; s += 8) {
+        float x = (float)((a.col >> s) & 0xFF), y = (float)((b.col >> s) & 0xFF);
+        m.col |= (ImU32)(x + (y - x) * t + 0.5f) << s;
+    }
+    return m;
+}
+
+// from's triangles into dl, cut to the circle at c of radius r
+void copy_round(ImDrawList *dl, const ImDrawList *from, ImVec2 c, float r) {
+    const float apothem = r * std::cos(ROUND_PI / ROUND_SIDES);
+    ImVec2 normal[ROUND_SIDES];
+    for (int k = 0; k < ROUND_SIDES; k++) {
+        float a = ((float)k + 0.5f) * 2.0f * ROUND_PI / ROUND_SIDES;
+        normal[k] = ImVec2(std::cos(a), std::sin(a));
+    }
+    ImDrawVert buf[2][ROUND_SIDES + 8];
+    for (const ImDrawCmd &cmd : from->CmdBuffer) {
+        if (cmd.ElemCount == 0 || cmd.UserCallback != nullptr)
+            continue;
+        dl->PushTexture(cmd.TexRef);
+        for (unsigned e = 0; e + 2 < cmd.ElemCount; e += 3) {
+            ImDrawVert *poly = buf[0];
+            int n = 3;
+            bool inside = true;
+            for (int k = 0; k < 3; k++) {
+                poly[k] = from->VtxBuffer[(int)cmd.VtxOffset + from->IdxBuffer[(int)(cmd.IdxOffset + e) + k]];
+                float dx = poly[k].pos.x - c.x, dy = poly[k].pos.y - c.y;
+                inside = inside && dx * dx + dy * dy <= apothem * apothem;
+            }
+            for (int k = 0; k < ROUND_SIDES && !inside && n >= 3; k++) {
+                // (the side's half plane: inside where the distance along its normal is at most the apothem)
+                float d[ROUND_SIDES + 8];
+                bool any_out = false;
+                for (int i = 0; i < n; i++) {
+                    d[i] = (poly[i].pos.x - c.x) * normal[k].x + (poly[i].pos.y - c.y) * normal[k].y - apothem;
+                    any_out = any_out || d[i] > 0.0f;
+                }
+                if (!any_out)
+                    continue;
+                ImDrawVert *out = poly == buf[0] ? buf[1] : buf[0];
+                int m = 0;
+                for (int i = 0; i < n && m < ROUND_SIDES + 6; i++) {
+                    int j = (i + 1) % n;
+                    if (d[i] <= 0.0f)
+                        out[m++] = poly[i];
+                    if ((d[i] <= 0.0f) != (d[j] <= 0.0f))
+                        out[m++] = mix(poly[i], poly[j], d[i] / (d[i] - d[j]));
+                }
+                poly = out;
+                n = m;
+            }
+            if (n < 3)
+                continue;
+            dl->PrimReserve((n - 2) * 3, n);
+            ImDrawIdx base = (ImDrawIdx)dl->_VtxCurrentIdx;
+            for (int i = 0; i < n; i++)
+                dl->PrimWriteVtx(poly[i].pos, poly[i].uv, poly[i].col);
+            for (int i = 1; i + 1 < n; i++) {
+                dl->PrimWriteIdx(base);
+                dl->PrimWriteIdx((ImDrawIdx)(base + i));
+                dl->PrimWriteIdx((ImDrawIdx)(base + i + 1));
+            }
+        }
+        dl->PopTexture();
+    }
+}
+
+// the ring round the face (radius face to r), after the game's own HP gauge frame: a dark maroon outer band and a
+// mottled blue-grey iron band, each edged in thin brass; brass N E S W in the iron (N, the map's top: the world's +z,
+// as on the game's own picture maps), ticks between them, and dark studs on the diagonals like the gauge's small orb
+void draw_ring(ImDrawList *dl, ImVec2 c, float r, float face) {
+    const ImU32 brass = col(196, 170, 112), brass_dark = col(112, 92, 56), maroon = col(78, 33, 36, 0.97f);
+    const ImU32 black = col(6, 7, 8, 0.9f), shine = col(255, 245, 220);
+    float band = r - face, line = std::fmax(1.0f, band * 0.07f);
+    float outer_in = r - band * 0.34f, iron_out = outer_in - line, iron_mid = (face + iron_out) * 0.5f;
+    dl->AddCircle(c, (outer_in + r) * 0.5f, maroon, ROUND_SIDES, r - outer_in);
+    // the iron, stone-mottled: small pieces of slightly different shades, unsmoothed (no seams between them)
+    const int pieces = ROUND_SIDES * 2;
+    ImDrawListFlags flags = dl->Flags;
+    dl->Flags &= ~ImDrawListFlags_AntiAliasedFill;
+    for (int k = 0; k < pieces; k++) {
+        float a0 = (float)k * 2.0f * ROUND_PI / pieces, a1 = (float)(k + 1) * 2.0f * ROUND_PI / pieces;
+        for (int ring_half = 0; ring_half < 2; ring_half++) {
+            float q0 = ring_half ? iron_mid : face, q1 = ring_half ? iron_out : iron_mid;
+            unsigned h = (unsigned)(k * 2 + ring_half) * 2654435761u;
+            h ^= h >> 15;
+            int v = (int)(h % 29u) - 14 + (ring_half ? 6 : -4);
+            ImU32 c0 = col(76 + v, 94 + v, 100 + v, 0.97f);
+            dl->AddQuadFilled(ImVec2(c.x + std::cos(a0) * q0, c.y + std::sin(a0) * q0),
+                              ImVec2(c.x + std::cos(a0) * q1, c.y + std::sin(a0) * q1),
+                              ImVec2(c.x + std::cos(a1) * q1, c.y + std::sin(a1) * q1),
+                              ImVec2(c.x + std::cos(a1) * q0, c.y + std::sin(a1) * q0), c0);
+        }
+    }
+    dl->Flags = flags;
+    dl->AddCircle(c, r - line * 0.5f, brass, ROUND_SIDES, line);
+    dl->AddCircle(c, r + line * 0.5f, black, ROUND_SIDES, 1.0f);
+    dl->AddCircle(c, outer_in - line * 0.5f, brass, ROUND_SIDES, line);
+    dl->AddCircle(c, face + line * 0.5f, brass, ROUND_SIDES, line);
+    dl->AddCircle(c, face - 0.5f, black, ROUND_SIDES, 1.0f);
+    float iron = iron_out - face;
+    for (int k = 0; k < 24; k++) {
+        if (k % 6 == 0)
+            continue; // (the letters' places)
+        float a = (float)k * ROUND_PI / 12.0f;
+        ImVec2 d(std::sin(a), -std::cos(a));
+        if (k % 3 == 0) {
+            ImVec2 p(c.x + d.x * iron_mid, c.y + d.y * iron_mid);
+            float sr = iron * 0.3f;
+            dl->AddCircleFilled(p, sr, col(18, 18, 20), 12);
+            dl->AddCircle(p, sr, brass_dark, 12, 1.0f);
+            dl->AddCircleFilled(ImVec2(p.x - sr * 0.35f, p.y - sr * 0.35f), sr * 0.3f, fade(shine, 0.7f), 8);
+        } else {
+            float a0 = face + iron * 0.28f, a1 = face + iron * 0.72f;
+            dl->AddLine(ImVec2(c.x + d.x * a0, c.y + d.y * a0), ImVec2(c.x + d.x * a1, c.y + d.y * a1), brass_dark, line);
+        }
+    }
+    static const char *const names[4] = {"N", "E", "S", "W"};
+    float ts = iron * 1.05f;
+    for (int q = 0; q < 4; q++) {
+        float a = (float)q * ROUND_PI * 0.5f;
+        centred_letter(dl, ImVec2(c.x + std::sin(a) * iron_mid, c.y - std::cos(a) * iron_mid), ts,
+                       q == 0 ? col(240, 215, 150) : brass, names[q]);
+    }
 }
 
 void draw_minimap(const PortAutomapPlayer &player, ImVec2 g0, ImVec2 g1) {
@@ -1289,25 +1859,35 @@ void draw_minimap(const PortAutomapPlayer &player, ImVec2 g0, ImVec2 g1) {
     if (p == nullptr)
         return;
     ImVec2 lo, hi;
-    minimap_square(g0, g1, lo, hi);
+    float hud_box[4];
+    minimap_square(g0, g1, lo, hi, hud_box);
+    port_hud_drawn(PORT_HUD_MINIMAP, hud_box[0], hud_box[1], hud_box[2], hud_box[3]); // (for the HUD layout editor)
     float side = hi.x - lo.x;
     ImDrawList *dl = ImGui::GetBackgroundDrawList();
     float alpha = (float)port_automap.opacity / 100.0f * port_hud_fade_alpha(); // (fades with the HUD)
     if (alpha <= 0.0f)
         return;
-    dl->AddRectFilled(lo, hi, col(10, 9, 8, 0.75f * alpha / 0.85f), side * 0.04f);
-    dl->PushClipRect(lo, hi, true);
+    ImVec2 centre((lo.x + hi.x) * 0.5f, (lo.y + hi.y) * 0.5f);
+    float radius = side * 0.5f, face = radius - std::fmax(9.0f, side * 0.1f);
+    dl->AddCircleFilled(centre, face + 1.0f, fade(palette.sheet, alpha), ROUND_SIDES);
+    static ImDrawList *round_list = nullptr; // (the map before it is cut to the face)
+    if (round_list == nullptr)
+        round_list = IM_NEW(ImDrawList)(ImGui::GetDrawListSharedData());
+    round_list->_ResetForNewFrame();
+    round_list->PushTexture(ImGui::GetIO().Fonts->TexRef);
+    round_list->PushClipRect(lo, hi, false);
     View v;
-    v.o = ImVec2((lo.x + hi.x) * 0.5f, (lo.y + hi.y) * 0.5f);
+    v.o = centre;
     v.cx = player.x;
     v.cz = player.z;
     v.s = side / (2.0f * (float)port_automap.minimap_zoom * 100.0f);
-    draw_cells(dl, p, v, lo, hi, alpha, std::fmax(4.0f, side * 0.03f));
+    draw_cells(round_list, p, v, lo, hi, alpha, std::fmax(4.0f, side * 0.03f));
+    draw_paper(round_list, v, lo, hi, alpha);
     float r = std::fmax(3.5f, side * 0.022f);
-    draw_markers(dl, p, v, lo, hi, false, r, 0.0f);
-    draw_player(dl, v, player, std::fmax(5.0f, side * 0.045f));
-    dl->PopClipRect();
-    dl->AddRect(lo, hi, col(200, 180, 130, 0.8f), side * 0.04f, 0, 1.5f);
+    draw_markers(round_list, p, v, lo, hi, false, r, 0.0f);
+    draw_player(round_list, v, player, std::fmax(5.0f, side * 0.045f));
+    copy_round(dl, round_list, centre, face);
+    draw_ring(dl, centre, radius, face);
 }
 
 // the map browser's buttons in the full map's top right corner (shown while another map is browsed): Back and
@@ -1323,15 +1903,14 @@ int browse_buttons(ImDrawList *dl, ImVec2 g0, ImVec2 g1, float ts, ImVec2 mouse,
     float x = g1.x - gh * 0.04f;
     int hit = -1;
     for (int k = 1; k >= 0; k--) {
-        ImVec2 ext = ImGui::GetFont()->CalcTextSizeA(ts, FLT_MAX, 0.0f, labels[k]);
+        ImVec2 ext = map_font()->CalcTextSizeA(ts, FLT_MAX, 0.0f, labels[k]);
         out[k].label = labels[k];
         out[k].hi = ImVec2(x, g0.y + gh * 0.02f + ext.y + pad * 2.0f);
         out[k].lo = ImVec2(x - ext.x - pad * 2.0f, g0.y + gh * 0.02f);
         x = out[k].lo.x - ts * 0.6f;
         bool over = mouse.x >= out[k].lo.x && mouse.x < out[k].hi.x && mouse.y >= out[k].lo.y && mouse.y < out[k].hi.y;
-        dl->AddRectFilled(out[k].lo, out[k].hi, over ? col(70, 60, 40, 0.95f) : col(30, 26, 20, 0.92f), pad);
-        dl->AddRect(out[k].lo, out[k].hi, palette.frame, pad, 0, 1.5f);
-        text(dl, ImVec2(out[k].lo.x + pad, out[k].lo.y + pad), ts, palette.text, labels[k]);
+        draw_plate(dl, out[k].lo, out[k].hi, over ? col(58, 70, 78, 0.97f) : col(14, 16, 19, 0.95f));
+        text(dl, ImVec2(out[k].lo.x + pad, out[k].lo.y + pad), ts, over ? BRASS_LIGHT : WORDS, labels[k]);
         if (over && click)
             hit = k;
     }
@@ -1393,6 +1972,8 @@ void draw_full(const PortAutomapPlayer &own, ImVec2 g0, ImVec2 g1) {
         test_level_read = true;
         if (const char *t = std::getenv("KF4_AUTOMAP_LEVEL"))
             test_level = std::atoi(t);
+        if (const char *t = std::getenv("KF4_AUTOMAP_ZOOM"))
+            test_zoom_at = std::sscanf(t, "%f,%f,%f", &test_zoom, &test_zoom_x, &test_zoom_z) == 3;
     }
     if (shot_open && test_level != 0 && view_level != test_level) {
         view_level = test_level;
@@ -1422,9 +2003,11 @@ void draw_full(const PortAutomapPlayer &own, ImVec2 g0, ImVec2 g1) {
     const PortAutomapPlan *p = current_plan(shown, player, true);
     if (p == nullptr)
         return;
-    float gw = g1.x - g0.x, gh = g1.y - g0.y;
+    float gh = g1.y - g0.y;
     ImDrawList *dl = ImGui::GetBackgroundDrawList();
-    dl->AddRectFilled(g0, g1, col(6, 5, 4, (float)port_automap.full_opacity / 100.0f));
+    // the player menu's window black (kf4.rcss #0f1114 to #060708)
+    float shade = (float)port_automap.full_opacity / 100.0f;
+    dl->AddRectFilledMultiColor(g0, g1, col(15, 17, 20, shade), col(15, 17, 20, shade), col(6, 7, 8, shade), col(6, 7, 8, shade));
 
     // what has been drawn (all of it with the reveal cheat) and the player, with a little room
     float x0 = player.x, x1 = player.x, z0 = player.z, z1 = player.z;
@@ -1438,11 +2021,21 @@ void draw_full(const PortAutomapPlayer &own, ImVec2 g0, ImVec2 g1) {
     z0 -= 800.0f;
     x1 += 800.0f;
     z1 += 800.0f;
+    // the map's frame on the left, the legend's thinner one on the right; the title above them, the keys below
+    float band = std::fmax(12.0f, gh * 0.034f), legend_band = band * 0.55f, margin = gh * 0.035f;
     float legend_w = gh * 0.30f;
-    float area_x = g0.x + gh * 0.04f, area_y = g0.y + gh * 0.08f;
-    float area_w = gw - legend_w - gh * 0.08f, area_h = gh * 0.88f;
+    float top = g0.y + gh * 0.085f, bottom = g1.y - gh * 0.08f;
+    ImVec2 l0(g1.x - margin - legend_w + legend_band, top + legend_band), l1(g1.x - margin - legend_band, bottom - legend_band);
+    float area_x = g0.x + margin + band, area_y = top + band;
+    float area_w = g1.x - margin - legend_w - margin * 0.7f - band - area_x, area_h = bottom - band - area_y;
     // fitted, but no closer than a few corridors across
     float fit = std::fmin(std::fmin(area_w / (x1 - x0), area_h / (z1 - z0)), gh / 2500.0f);
+    if (shot_open && test_zoom > 1.0f) {
+        zoom = test_zoom;
+        centred = true;
+        centre_x = test_zoom_at ? test_zoom_x : player.x;
+        centre_z = test_zoom_at ? test_zoom_z : player.z;
+    }
     if (!centred) {
         centre_x = (x0 + x1) * 0.5f;
         centre_z = (z0 + z1) * 0.5f;
@@ -1512,15 +2105,38 @@ void draw_full(const PortAutomapPlayer &own, ImVec2 g0, ImVec2 g1) {
 
     ImVec2 c0(area_x, area_y), c1(area_x + area_w, area_y + area_h);
     float ts = text_size_for(gh);
+    dl->AddRectFilled(c0, c1, palette.sheet);
     dl->PushClipRect(c0, c1, true);
     draw_cells(dl, p, v, c0, c1, 1.0f, std::fmax(10.0f, std::fmin(20.0f, v.s * PORT_AUTOMAP_CELL * 0.8f)));
+    draw_paper(dl, v, c0, c1, 1.0f);
     float r = std::fmax(7.0f, v.s * 110.0f);
     r = r > gh / 40.0f ? gh / 40.0f : r;
     r = r < 7.0f ? 7.0f : r;
     draw_markers(dl, p, v, c0, c1, true, r, ts);
     if (browsing < 0)
         draw_player(dl, v, player, std::fmax(9.0f, std::fmin(gh / 45.0f, v.s * 160.0f)));
+    draw_face_shadow(dl, c0, c1, band * 0.9f);
     dl->PopClipRect();
+    draw_frame(dl, c0, c1, band, true, true);
+    dl->AddRectFilled(l0, l1, col(10, 12, 15, 0.6f));
+    draw_frame(dl, l0, l1, legend_band, false, false);
+    draw_legend(dl, p, l0, l1, ts);
+
+    float title_s = ts * 1.5f;
+    ImVec2 title_at(g0.x + margin, g0.y + gh * 0.022f);
+    text(dl, title_at, title_s, BRASS_LIGHT, player.title);
+    char sub[96];
+    char level[64] = "";
+    if (view_level != 0)
+        std::snprintf(level, sizeof(level), "   %d level%s %s %s (Home: %s)", std::abs(view_level),
+                      std::abs(view_level) == 1 ? "" : "s", view_level > 0 ? "above" : "below",
+                      browsing >= 0 ? "the way in" : "yours", browsing >= 0 ? "your map" : "yours");
+    std::snprintf(sub, sizeof(sub), "map %03d%s%s", player.map, browsing >= 0 ? " (browsing)" : "", level);
+    ImVec2 ext = map_font()->CalcTextSizeA(title_s, FLT_MAX, 0.0f, player.title);
+    ImVec2 sub_ext = map_font()->CalcTextSizeA(ts * 0.9f, FLT_MAX, 0.0f, sub);
+    text(dl, ImVec2(title_at.x + ext.x + ts, title_at.y + (ext.y - sub_ext.y) * 0.8f), ts * 0.9f, WORDS_DIM, sub);
+    draw_keys(dl, g0.x + margin, g1.x - margin, bottom + gh * 0.017f, ts * 0.82f);
+
     if (!test_hover_read) {
         test_hover_read = true;
         if (const char *t = std::getenv("KF4_AUTOMAP_HOVER"))
@@ -1533,23 +2149,6 @@ void draw_full(const PortAutomapPlayer &own, ImVec2 g0, ImVec2 g1) {
     float reach = std::fmax(12.0f, r * 1.4f);
     if (inside)
         draw_hover(dl, p, v, mouse, g0, g1, ts, reach);
-
-    text(dl, ImVec2(g0.x + gh * 0.04f, g0.y + gh * 0.02f), ts * 1.4f, col(240, 220, 170), player.title);
-    char sub[256];
-    char level[160] = "";
-    if (view_level != 0) {
-        const bool one = std::abs(view_level) == 1;
-        const char *format = browsing >= 0 ? (one ? port_own_text("   %+d level from the way in (Home: your map)")
-                                                  : port_own_text("   %+d levels from the way in (Home: your map)"))
-                                           : (one ? port_own_text("   %+d level from yours")
-                                                  : port_own_text("   %+d levels from yours"));
-        std::snprintf(level, sizeof(level), format, view_level);
-    }
-    std::snprintf(sub, sizeof(sub), port_own_text("map %03d%s%s"), player.map,
-                  browsing >= 0 ? port_own_text(" (browsing)") : "", level);
-    ImVec2 ext = ImGui::GetFont()->CalcTextSizeA(ts * 1.4f, FLT_MAX, 0.0f, player.title);
-    text(dl, ImVec2(g0.x + gh * 0.04f + ext.x + ts, g0.y + gh * 0.02f + ts * 0.35f), ts * 0.9f, col(170, 160, 140), sub);
-    draw_legend(dl, p, ImVec2(g1.x - legend_w, g0.y + gh * 0.1f), legend_w, ts);
 
     // the map browser: Back and Home, and a click on a way into another map shows it
     if (browsing >= 0) {

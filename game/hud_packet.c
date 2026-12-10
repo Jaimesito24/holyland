@@ -92,7 +92,8 @@ void HudPacket_Register(HudPacket *p, int reg, u64 value) {
 
 /* a point of the drawing, in its own units, as the GS's XYZ2 */
 static u64 xyz(const HudPacket *p, float x, float y) {
-    u64 gx = (u64)(int)((HUD_GS_X0 + p->place.x + x * p->place.scale) * 16.0f + 0.5f) & 0xFFFF;
+    float across = p->place.scale * (p->place.squeeze > 0.0f ? p->place.squeeze : 1.0f);
+    u64 gx = (u64)(int)((HUD_GS_X0 + p->place.x + x * across) * 16.0f + 0.5f) & 0xFFFF;
     u64 gy = (u64)(int)((HUD_GS_Y0 + p->place.y + y * p->place.scale) * 16.0f + 0.5f) & 0xFFFF;
 
     return gx | gy << 16;

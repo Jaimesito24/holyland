@@ -24,11 +24,12 @@
        "controls": {"mouse_sensitivity": 1.0, "invert_y": false,
                     "instant_mouse_look": false, "twin_stick": false, "stick_turn_speed": 100,
                     "invert_stick_x": false, "invert_stick_y": false,
-                    "instant_wasd_accel": false, "controller_layout": "original", "trigger_press": 50,
+                    "instant_wasd_accel": false, "run_toggle": false, "controller_layout": "original", "trigger_press": 50,
                     "menu_mouse": ["cross", "circle", "cross"],
                     "bindings": {"square": ["key:Space", "mouse:left", "pad:x"]}},
        "mods":     {"game_speed": 1, "door_speed": 1, "myus_necklace": false, "no_hit_jolt": false, "auto_loot_gold": false,
-                    "equipped_mark": false, "item_categories": false, "detailed_notices": false, "instant_smith": false,
+                    "equipped_mark": false, "item_categories": false, "detailed_notices": false, "dialogue_bottom": false,
+                    "player_body": false, "weapon_ready": true, "turn_speed": 100, "instant_smith": false,
                     "smith_jobs": false,
                     "attack_tracking": 0, "sidestep_room": 100, "hud_fade": "off"},
        "game":     {"language": "fr"},
@@ -77,6 +78,7 @@
 #include "port/automap.h"
 #include "port/file_replace.h"
 #include "port/hands.h"
+#include "port/hud_layout.h"
 #include "port/hud_fade.h"
 #include "port/controls.h"
 #include "port/controller_layouts.h"
@@ -131,6 +133,10 @@ PortSettings port_settings = {
     .equipped_mark = 0,
     .item_categories = 0,
     .detailed_notices = 0,
+    .dialogue_bottom = 0,
+    .player_body = 0,
+    .weapon_ready = 1,
+    .turn_speed = 100,      /* (the PS2's) */
     .instant_smith = 0,
     .smith_jobs = 0,
     .attack_tracking = PORT_ATTACK_TRACKING_AUTO, /* (1x with a controller at the game's turn speed) */
@@ -179,6 +185,26 @@ int port_item_categories(void) {
 /* (the notices: src/game/ui/message.c, via port/host.h) */
 int port_detailed_notices(void) {
     return port_options.detailed_notices != 0;
+}
+
+/* (the conversations: src/game/ui/message.c and core/game_loop.c, via port/host.h) */
+int port_dialogue_bottom(void) {
+    return port_options.dialogue_bottom != 0;
+}
+
+/* (the body under the player: game/player_body.c, via port/host.h) */
+int port_player_body(void) {
+    return port_options.player_body != 0;
+}
+
+/* (the arm and weapon at rest: game/weapon_ready.c, via port/host.h) */
+int port_weapon_ready(void) {
+    return port_options.weapon_ready != 0;
+}
+
+/* (the player's turning: src/game/player/player_update.c, via port/host.h) */
+float port_turn_speed(void) {
+    return (float)port_options.turn_speed / 100.0f;
 }
 
 /* (the smith's screens: game/ui/trade.c, via port/host.h) */
@@ -323,6 +349,7 @@ static void read_controls(const cJSON *controls) {
     port_right_stick_set_invert_x(read_bool(controls, "invert_stick_x", 0));
     port_right_stick_set_invert_y(read_bool(controls, "invert_stick_y", 0));
     port_walk_keys_set_instant(read_bool(controls, "instant_wasd_accel", 0));
+    port_controls_set_run_toggle(read_bool(controls, "run_toggle", 0));
     port_controls_set_layout(controller_layout_from_id(read_string(controls, "controller_layout"))); /* (-1: Original) */
     port_controls_set_trigger_press((int)read_number(controls, "trigger_press", PORT_TRIGGER_PRESS_DEFAULT,
                                                      PORT_TRIGGER_PRESS_MIN, PORT_TRIGGER_PRESS_MAX));
@@ -633,6 +660,12 @@ void port_settings_load(void) {
         s->item_categories);
     s->detailed_notices = read_bool(cJSON_GetObjectItemCaseSensitive(document, "mods"), "detailed_notices",
         s->detailed_notices);
+    s->dialogue_bottom = read_bool(cJSON_GetObjectItemCaseSensitive(document, "mods"), "dialogue_bottom",
+        s->dialogue_bottom);
+    s->player_body = read_bool(cJSON_GetObjectItemCaseSensitive(document, "mods"), "player_body", s->player_body);
+    s->weapon_ready = read_bool(cJSON_GetObjectItemCaseSensitive(document, "mods"), "weapon_ready", s->weapon_ready);
+    s->turn_speed = (int)read_number(cJSON_GetObjectItemCaseSensitive(document, "mods"), "turn_speed", s->turn_speed,
+        PORT_TURN_SPEED_LOW, PORT_TURN_SPEED_HIGH);
     s->instant_smith = read_bool(cJSON_GetObjectItemCaseSensitive(document, "mods"), "instant_smith", s->instant_smith);
     s->smith_jobs = read_bool(cJSON_GetObjectItemCaseSensitive(document, "mods"), "smith_jobs", s->smith_jobs);
     s->attack_tracking = (int)read_number(cJSON_GetObjectItemCaseSensitive(document, "mods"), "attack_tracking",
@@ -646,6 +679,7 @@ void port_settings_load(void) {
     port_stats_settings_read(cJSON_GetObjectItemCaseSensitive(document, "mods")); /* the extended stats mod */
     port_automap_settings_read(cJSON_GetObjectItemCaseSensitive(document, "mods")); /* the automap mod */
     port_hands_settings_read(cJSON_GetObjectItemCaseSensitive(document, "mods")); /* the hands mod */
+    port_hud_layout_settings_read(cJSON_GetObjectItemCaseSensitive(document, "hud_layout")); /* PLAN 7.13 */
     port_hud_fade_settings_read(cJSON_GetObjectItemCaseSensitive(document, "mods")); /* the HUD's fade when idle */
     {
         const char *language = read_string(cJSON_GetObjectItemCaseSensitive(document, "game"), "language");
@@ -714,6 +748,10 @@ void port_settings_load(void) {
     port_options.equipped_mark = s->equipped_mark; /* (no command-line switch) */
     port_options.item_categories = s->item_categories; /* (no command-line switch) */
     port_options.detailed_notices = s->detailed_notices; /* (no command-line switch) */
+    port_options.dialogue_bottom = s->dialogue_bottom; /* (no command-line switch) */
+    port_options.player_body = s->player_body; /* (the same) */
+    port_options.weapon_ready = s->weapon_ready; /* (the same) */
+    port_options.turn_speed = s->turn_speed; /* (the same) */
     port_options.instant_smith = s->instant_smith;
     port_options.smith_jobs = s->smith_jobs;
     port_options.attack_tracking = s->attack_tracking; /* (no command-line switch) */
@@ -841,6 +879,7 @@ static void write_controls(cJSON *controls) {
     put(controls, "invert_stick_x", cJSON_CreateBool(port_right_stick_invert_x()));
     put(controls, "invert_stick_y", cJSON_CreateBool(port_right_stick_invert_y()));
     put(controls, "instant_wasd_accel", cJSON_CreateBool(port_walk_keys_instant_setting()));
+    put(controls, "run_toggle", cJSON_CreateBool(port_controls_run_toggle()));
     put(controls, "controller_layout",
         cJSON_CreateString(controller_layout_id((ControllerLayout)port_controls_layout())));
     put(controls, "trigger_press", cJSON_CreateNumber(port_controls_trigger_press()));
@@ -973,6 +1012,10 @@ void port_settings_save(void) {
     put(section("mods"), "equipped_mark", cJSON_CreateBool(s->equipped_mark));
     put(section("mods"), "item_categories", cJSON_CreateBool(s->item_categories));
     put(section("mods"), "detailed_notices", cJSON_CreateBool(s->detailed_notices));
+    put(section("mods"), "dialogue_bottom", cJSON_CreateBool(s->dialogue_bottom));
+    put(section("mods"), "player_body", cJSON_CreateBool(s->player_body));
+    put(section("mods"), "weapon_ready", cJSON_CreateBool(s->weapon_ready));
+    put(section("mods"), "turn_speed", cJSON_CreateNumber(s->turn_speed));
     put(section("mods"), "instant_smith", cJSON_CreateBool(s->instant_smith));
     put(section("mods"), "smith_jobs", cJSON_CreateBool(s->smith_jobs));
     put(section("mods"), "attack_tracking", cJSON_CreateNumber(s->attack_tracking));
@@ -981,6 +1024,9 @@ void port_settings_save(void) {
     port_stats_settings_write(section("mods")); /* the extended stats mod */
     port_automap_settings_write(section("mods")); /* the automap mod */
     port_hands_settings_write(section("mods")); /* the hands mod */
+    if (port_hud_any_moved() || cJSON_GetObjectItemCaseSensitive(document, "hud_layout") != NULL) {
+        port_hud_layout_settings_write(section("hud_layout")); /* the HUD layout (PLAN 7.13) */
+    }
     port_hud_fade_settings_write(section("mods")); /* the HUD's fade when idle */
     if (s->language[0] != 0) {
         put(section("game"), "language", cJSON_CreateString(s->language));

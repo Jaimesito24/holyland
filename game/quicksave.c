@@ -41,6 +41,7 @@
 #include "port/own_text.h"
 #include "port/automap.h"
 #include "port/hands.h"
+#include "port/hud_layout.h"
 #include "port/mod_api.h"
 #include "port/quicksave.h"
 #include "port/teleport.h"
@@ -485,6 +486,9 @@ const char *Quick_WhyNotInPlay(void) {
     }
     if (game_status.paused || (game_status.bit12 && game_status.bit13)) {
         return OWN_WORD("the game is paused");
+    }
+    if (port_hud_editing()) {
+        return "the HUD layout is being edited"; /* (the game is held: game/hud_layout.c) */
     }
     if (Message_IsBoxOpen()) {
         return OWN_WORD("a message is open");

@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "port/fpu.h"
 #include "port/widescreen.h"
 
 /* ---- Start-up -------------------------------------------------------------------------------- */
@@ -193,6 +194,18 @@ typedef struct {
     /* notices say what changed (port_detailed_notices()); settings.json's mods.detailed_notices, off by default (no
        command-line switch) */
     int detailed_notices;
+    /* conversations at the bottom of the screen, centred, the picture not darkened behind them (port_dialogue_bottom());
+       settings.json's mods.dialogue_bottom, off by default (no command-line switch) */
+    int dialogue_bottom;
+    /* legs and feet under the player, seen when looking down (port_player_body()); settings.json's mods.player_body,
+       off by default (no command-line switch) */
+    int player_body;
+    /* the arm and weapon in view at rest, held ready (port_weapon_ready()); settings.json's mods.weapon_ready, on by
+       default (no command-line switch) */
+    int weapon_ready;
+    /* how fast the keys, the d-pad and the sticks turn the player, in percent of the PS2's (port_turn_speed());
+       settings.json's mods.turn_speed, 100 by default (no command-line switch) */
+    int turn_speed;
     /* the smith restores and upgrades at once (port_instant_smith()); settings.json's mods.instant_smith, off by default */
     int instant_smith;
     /* the smith's Receive lists every item he holds, with the time left (port_smith_jobs()); mods.smith_jobs, off by default */
@@ -306,54 +319,34 @@ void port_int_divide_init(void);
    +-inf or a NaN).
    Host code on the game's fibers that formats or parses numbers runs in the host's mode: the C
    library's printf and strtod round as MXCSR says (UCRT's do). */
-#if defined(__aarch64__)
-/* arm64 (macOS): the modes are FPCR's. Round toward zero (RMode 3) and FZ, which flushes denormal operands
-   and results alike: MXCSR's FTZ and DAZ together. In that rounding a result is tiny before rounding exactly
-   when it is after, so where x86 and ARM detect tininess differs nowhere here. FPCR keeps no flags (FPSR has
-   them). */
-#define PORT_MXCSR_EE 0x01C00000u /* FPCR: round toward zero, flush to zero */
-#define PORT_MXCSR_HOST 0u        /* FPCR: round to nearest, denormals */
-#define PORT_MXCSR_FLAGS 0u
-#else
 #define PORT_MXCSR_EE 0xFFC0u   /* exceptions masked, round toward zero, FTZ, DAZ */
 #define PORT_MXCSR_HOST 0x1F80u /* exceptions masked, round to nearest */
 #define PORT_MXCSR_FLAGS 0x003Fu
+/* arm64 has no MXCSR: a fiber keeps FPCR (the mode) and FPSR (the flags). FZ flushes denormal inputs and
+   results both, as DAZ and FTZ do together. */
+#define PORT_FPCR_EE 0x01C00000u /* round toward zero (RMode 3), FZ */
+#define PORT_FPCR_HOST 0u        /* round to nearest, denormals */
+/* The two as port/fpu.h's modes: MXCSR's, or on arm64 FPCR's */
+#if defined(__aarch64__)
+#define PORT_FPU_EE PORT_FPCR_EE
+#define PORT_FPU_HOST PORT_FPCR_HOST
+#else
+#define PORT_FPU_EE PORT_MXCSR_EE
+#define PORT_FPU_HOST PORT_MXCSR_HOST
 #endif
 extern int port_fpu_round_nearest; /* --fpu-round nearest */
-/* The MXCSR an EE thread's fiber starts with. */
+/* The MXCSR an EE thread's fiber starts with (on arm64, its FPCR). */
 uint32_t port_ee_mxcsr(void);
-#if defined(__x86_64__) || defined(__i386__)
-#include <xmmintrin.h>
 /* Host code that must compute or format in the host's mode: begin returns what end puts back. */
 static inline uint32_t port_host_float_begin(void) {
-    uint32_t saved = _mm_getcsr();
+    uint32_t saved = port_fpu_mode();
 
-    _mm_setcsr(PORT_MXCSR_HOST);
+    port_fpu_set_mode(PORT_FPU_HOST);
     return saved;
 }
 static inline void port_host_float_end(uint32_t saved) {
-    _mm_setcsr(saved);
+    port_fpu_set_mode(saved);
 }
-#elif defined(__aarch64__)
-/* the same with FPCR (its modes fit in its low word) */
-static inline uint32_t port_host_float_begin(void) {
-    uint64_t saved;
-
-    __asm__ volatile("mrs %0, fpcr" : "=r"(saved));
-    __asm__ volatile("msr fpcr, %0" : : "r"((uint64_t)PORT_MXCSR_HOST));
-    return (uint32_t)saved;
-}
-static inline void port_host_float_end(uint32_t saved) {
-    __asm__ volatile("msr fpcr, %0" : : "r"((uint64_t)saved));
-}
-#else
-static inline uint32_t port_host_float_begin(void) {
-    return 0;
-}
-static inline void port_host_float_end(uint32_t saved) {
-    (void)saved;
-}
-#endif
 
 /* ---- The EE kernel and its clock (port/platform/kernel.c) -----------------------------------
    Time is the EE's bus clock (147.456 MHz), counted by the host: it moves only at vblank waits and

@@ -4,6 +4,8 @@
 #include <pdh.h>
 #include <powrprof.h>
 #include <psapi.h>
+#elif defined(__APPLE__)
+#include <mach/mach.h>
 #else
 #include <unistd.h>
 #endif
@@ -85,6 +87,18 @@ static void measure(PortHostLoad *load) {
     load->cpu_mhz = percent > 0 ? load->cpu_most_mhz * percent / 100.0 : 0;
     if (K32GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS *)&memory, sizeof(memory))) {
         load->memory_mb = (double)memory.PrivateUsage / (1024.0 * 1024.0);
+    }
+}
+#elif defined(__APPLE__)
+/* macOS tells a program nothing of the CPU's speed (0: unknown); the memory is the game's footprint, Activity
+   Monitor's "Memory" */
+static void measure(PortHostLoad *load) {
+    task_vm_info_data_t info;
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) == KERN_SUCCESS &&
+        count >= TASK_VM_INFO_REV1_COUNT) {
+        load->memory_mb = (double)info.phys_footprint / (1024.0 * 1024.0);
     }
 }
 #else

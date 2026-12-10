@@ -454,10 +454,10 @@ index 257bd32b17c472ff2ec16cb2ee9d0c90dc998b6e..c160ec30567e150940b8693152b55072
  }
  
 diff --git a/src/game/player/held_weapon.c b/src/game/player/held_weapon.c
-index 8bd1a9253937cf843f00ebfcaa6f78c2ed7306ce..b3ad5af997297de86f9ef76ba9191c46e8d5e66e 100644
+index 8bd1a9253937cf843f00ebfcaa6f78c2ed7306ce..f8bb7dd8db154e4ec31574d0b2aa794ea873930a 100644
 --- a/src/game/player/held_weapon.c
 +++ b/src/game/player/held_weapon.c
-@@ -6,14 +6,14 @@
+@@ -6,14 +6,18 @@
  #include "player/player.h"
  #include "gfx/texture.h"
  #include "effect/effect.h"
@@ -469,6 +469,10 @@ index 8bd1a9253937cf843f00ebfcaa6f78c2ed7306ce..b3ad5af997297de86f9ef76ba9191c46
 -void *memcpy(void *, const void *, u32);
 -int sprintf(char *, char *, ...);
  int File_Open(char *, int, int);
++float PlayerBody_LookDownLimit(void); /* PC: further down while the body shows (game/player_body.c) */
++void WeaponReady_Update(void); /* PC: "Weapon in Hand", the arm and weapon held ready at rest (game/weapon_ready.c) */
++int WeaponReady_BeginDraw(ModelInstance *, ModelInstance *);
++void WeaponReady_EndDraw(void);
  int File_Read(int, void *, int);
  int File_Close(int);
 -void Model_SetUpSkinned(ModelInstance *, int *, int *);
@@ -476,7 +480,7 @@ index 8bd1a9253937cf843f00ebfcaa6f78c2ed7306ce..b3ad5af997297de86f9ef76ba9191c46
  void TextureTable_QueueAll(TextureTableHeader *);
  MotionData *ModelMotion_LoadFile(MotionFile *, ModelChannel **, ModelInstance *, int);
  void GsDraw_QueueTexFlush(void);
-@@ -24,28 +24,25 @@ u32 *Packet_Alloc(int);
+@@ -24,28 +28,25 @@ u32 *Packet_Alloc(int);
  void Packet_AppendToChain(u32 *, u32 *);
  void Model_MultiplyChildMatrices(ModelPart *);
  void Sound_LoadSwBank(int);
@@ -509,7 +513,7 @@ index 8bd1a9253937cf843f00ebfcaa6f78c2ed7306ce..b3ad5af997297de86f9ef76ba9191c46
  extern CameraState camera_state;
  extern f32 identity_matrix[16];
  extern f32 world_screen_matrix[16];
-@@ -75,18 +72,20 @@ PlayerArmPoints held_item_arm_points_prev = { 0 }; /* 0x4147A0 the same for the
+@@ -75,18 +76,20 @@ PlayerArmPoints held_item_arm_points_prev = { 0 }; /* 0x4147A0 the same for the
  
  ModelInstance held_item_model __attribute__((section(".bss"))); /* 0x57B6A0 the held item; held_item_model_ptr in asm .sdata points here */
  static ModelInstance arm_model;         /* 0x57B860 */
@@ -539,7 +543,7 @@ index 8bd1a9253937cf843f00ebfcaa6f78c2ed7306ce..b3ad5af997297de86f9ef76ba9191c46
  static s32 trail_min_life;              /* 0x447178 */
  static s32 trail_count;                 /* 0x44717C */
  static s32 trail_write_index;           /* 0x447180 */
-@@ -103,25 +102,25 @@ int WeaponTrail_GetCount(void);
+@@ -103,25 +106,25 @@ int WeaponTrail_GetCount(void);
  
  void HeldWeapon_Init(void) {
      int file_handle;
@@ -572,7 +576,7 @@ index 8bd1a9253937cf843f00ebfcaa6f78c2ed7306ce..b3ad5af997297de86f9ef76ba9191c46
      File_Close(file_handle);
      Player_LoadArmModels();
  }
-@@ -131,8 +130,8 @@ void HeldWeapon_Init(void) {
+@@ -131,8 +134,8 @@ void HeldWeapon_Init(void) {
     the model, its motions and its textures from the parts the file has. */
  void Player_LoadArmModels(void) {
      char path[0x100];
@@ -583,7 +587,7 @@ index 8bd1a9253937cf843f00ebfcaa6f78c2ed7306ce..b3ad5af997297de86f9ef76ba9191c46
      GameDefinition *item = &weapon_name_defs[player_state.weapon];
      GameDefinition *arm = &weapon_name_defs[player_state.equipment[EQUIP_GAUNTLET] + 70];
      PlayerArmFile *file;
-@@ -146,9 +145,9 @@ void Player_LoadArmModels(void) {
+@@ -146,9 +149,9 @@ void Player_LoadArmModels(void) {
              Effect_FreePlayerWeaponKinds();
          }
          memset((void *)held_item_file, 0, 0x30000);
@@ -596,7 +600,7 @@ index 8bd1a9253937cf843f00ebfcaa6f78c2ed7306ce..b3ad5af997297de86f9ef76ba9191c46
          held_item_textures = 0;
          sprintf(path, item_arm_path_format, item->model_file_number);
          handle = File_Open(path, 0, 1);
-@@ -170,20 +169,20 @@ void Player_LoadArmModels(void) {
+@@ -170,20 +173,20 @@ void Player_LoadArmModels(void) {
          memcpy((void *)held_item_file, file_load_buffer, size);
          file = (PlayerArmFile *)held_item_file;
          if (file->model_size != 0) {
@@ -623,7 +627,7 @@ index 8bd1a9253937cf843f00ebfcaa6f78c2ed7306ce..b3ad5af997297de86f9ef76ba9191c46
          MODEL_CHANNEL(&held_item_model)->blend_speed = 0x80;
          Sound_LoadSwBank(player_state.weapon);
          WeaponTrail_Reset();
-@@ -195,9 +194,9 @@ void Player_LoadArmModels(void) {
+@@ -195,9 +198,9 @@ void Player_LoadArmModels(void) {
      if (loaded_arm_gauntlet != player_state.equipment[EQUIP_GAUNTLET]) {
          loaded_arm_gauntlet = player_state.equipment[EQUIP_GAUNTLET];
          memset((void *)arm_file, 0, 0x50000);
@@ -636,7 +640,7 @@ index 8bd1a9253937cf843f00ebfcaa6f78c2ed7306ce..b3ad5af997297de86f9ef76ba9191c46
          arm_textures = 0;
          sprintf(path, item_arm_path_format, arm->model_file_number);
          handle = File_Open(path, 0, 1);
-@@ -217,15 +216,15 @@ void Player_LoadArmModels(void) {
+@@ -217,15 +220,15 @@ void Player_LoadArmModels(void) {
          memcpy((void *)arm_file, file_load_buffer, size);
          file = (PlayerArmFile *)arm_file;
          if (file->model_size != 0) {
@@ -656,7 +660,18 @@ index 8bd1a9253937cf843f00ebfcaa6f78c2ed7306ce..b3ad5af997297de86f9ef76ba9191c46
      }
  }
  
-@@ -285,10 +284,10 @@ void Player_UpdateArmModels(void) {
+@@ -249,8 +252,8 @@ void Player_UpdateArmModels(void) {
+         pitch = player_state.rotation.x - player_state.view_tilt_pitch;
+         if (pitch > 1.0122910f) {
+             pitch = 1.0122910f;
+-        } else if (pitch < -1.0122910f) {
+-            pitch = -1.0122910f;
++        } else if (pitch < -PlayerBody_LookDownLimit()) { /* PC: -1.0122910f with the body off */
++            pitch = -PlayerBody_LookDownLimit();
+         }
+         sceVu0RotMatrixX(matrix, matrix, pitch);
+         sceVu0RotMatrixY(matrix, matrix, player_state.rotation.y);
+@@ -285,10 +288,11 @@ void Player_UpdateArmModels(void) {
              *(ModelMatrix *)arm_part->matrix = *(ModelMatrix *)part->matrix;
          }
          held_item_model.update_bone_points(&held_item_model);
@@ -667,10 +682,11 @@ index 8bd1a9253937cf843f00ebfcaa6f78c2ed7306ce..b3ad5af997297de86f9ef76ba9191c46
      }
 -    held_item_light_blocks[0] = current_light_block;
 +    held_item_light_blocks[0] = *(MapLightBlockHalf *)&map_draw_state.current_light_block; /* its first half */
++    WeaponReady_Update(); /* PC: "Weapon in Hand" (game/weapon_ready.c) */
  }
  
  /* each frame: ages the weapon trail and queues the two ends of the held weapon, in screen space */
-@@ -315,8 +314,8 @@ void WeaponTrail_Update(void) {
+@@ -315,8 +319,8 @@ void WeaponTrail_Update(void) {
          if (item == 0x98) {
              return;
          }
@@ -681,7 +697,18 @@ index 8bd1a9253937cf843f00ebfcaa6f78c2ed7306ce..b3ad5af997297de86f9ef76ba9191c46
          sceVu0MulMatrix(world_screen, world_screen_matrix, identity_matrix);
          Vu0_LoadMatrix(world_screen);
          Vu0_ProjectToScreen((int *)&point, blade_base);
-@@ -359,16 +358,22 @@ void Player_DrawArm(void) {
+@@ -347,8 +351,9 @@ void Player_DrawArm(void) {
+     u32 clipped;
+     s32 size;
+     u64 tag;
++    s32 ready = WeaponReady_BeginDraw(&held_item_model, &arm_model); /* PC: posed ready at rest (game/weapon_ready.c) */
+ 
+-    if (player_state.item_action_step != 0) {
++    if (player_state.item_action_step != 0 || ready) {
+         TextureTable_QueueAll((TextureTableHeader *)shared_texture_table);
+         GsDraw_QueueTexFlush();
+         Packet_BeginGsRegisters();
+@@ -359,16 +364,22 @@ void Player_DrawArm(void) {
          Packet_EndGsRegisters();
          TextureTable_QueueAll((TextureTableHeader *)arm_textures);
          GsDraw_QueueTexFlush();
@@ -707,7 +734,7 @@ index 8bd1a9253937cf843f00ebfcaa6f78c2ed7306ce..b3ad5af997297de86f9ef76ba9191c46
              for (i = 0; i < held_item_model.part_count; i++) {
                  MODEL_PART_FLAG_BITS(&held_item_model.parts[i])->bit40 = i != 5;
              }
-@@ -376,7 +381,9 @@ void Player_DrawArm(void) {
+@@ -376,18 +387,21 @@ void Player_DrawArm(void) {
              Packet_AddGsRegister(GS_REG_ALPHA_1, 0x48);
              Packet_AddGsRegister(GS_REG_TEST_1, 0x5000D);
              Packet_EndGsRegisters();
@@ -718,7 +745,11 @@ index 8bd1a9253937cf843f00ebfcaa6f78c2ed7306ce..b3ad5af997297de86f9ef76ba9191c46
              for (i = 0; i < held_item_model.part_count; i++) {
                  MODEL_PART_FLAG_BITS(&held_item_model.parts[i])->bit40 = FALSE;
              }
-@@ -387,7 +394,7 @@ void Player_DrawArm(void) {
+         }
+     }
++    WeaponReady_EndDraw(); /* PC: the models back as the game left them */
+     count = WeaponTrail_GetCount();
+     if (count >= 4) {
          Packet_BeginGsRegisters();
          Packet_AddGsRegister(GS_REG_ALPHA_1, weapon_trail_kinds[trail_kind].blend);
          Packet_AddGsRegister(GS_REG_TEST_1, 0x30000);
@@ -727,7 +758,7 @@ index 8bd1a9253937cf843f00ebfcaa6f78c2ed7306ce..b3ad5af997297de86f9ef76ba9191c46
          Packet_EndGsRegisters();
          clipped = 6;
          size = count * 2 + 1;
-@@ -396,8 +403,8 @@ void Player_DrawArm(void) {
+@@ -396,8 +410,8 @@ void Player_DrawArm(void) {
          packet += 7;
          *packet++ = size | 0x51000000;
          /* GIF tag: count vertices of two registers each, a shaded, blended triangle strip */
@@ -738,7 +769,7 @@ index 8bd1a9253937cf843f00ebfcaa6f78c2ed7306ce..b3ad5af997297de86f9ef76ba9191c46
          *(u64 *)packet = tag;
          packet += 2;
          *(u64 *)packet = 0x51; /* the registers: RGBAQ, XYZ2 */
-@@ -420,7 +427,9 @@ void Player_DrawArm(void) {
+@@ -420,7 +434,9 @@ void Player_DrawArm(void) {
                  *packet++ = 0;
              }
          }
@@ -750,10 +781,10 @@ index 8bd1a9253937cf843f00ebfcaa6f78c2ed7306ce..b3ad5af997297de86f9ef76ba9191c46
          Packet_AddGsRegister(GS_REG_ZBUF_1, 0xA000118);
          Packet_EndGsRegisters();
 diff --git a/src/game/player/interact.c b/src/game/player/interact.c
-index 2dd7e3a28c7dcd32e01114557118f2cce488dc67..910c81f35bad67f25a81194ad372a199c74ef9ed 100644
+index 2dd7e3a28c7dcd32e01114557118f2cce488dc67..dc927f75fcdd6499fec907317951c26a02c6c9a8 100644
 --- a/src/game/player/interact.c
 +++ b/src/game/player/interact.c
-@@ -5,21 +5,17 @@
+@@ -5,21 +5,18 @@
  #include "map_object/map_object.h"
  #include "collision/collision.h"
  #include "math/vu0.h"
@@ -764,6 +795,7 @@ index 2dd7e3a28c7dcd32e01114557118f2cce488dc67..910c81f35bad67f25a81194ad372a199
 -void sceVu0RotMatrixY(float *, float *, float);
  int Timer_GetTicks(void);
  void Interact_UpdateViewRay(void);
++float PlayerBody_LookDownLimit(void); /* PC: further down while the body shows (game/player_body.c) */
  void Collision_CastRayAtMapLists(f32, void *, void *, s32);
  float Interact_GetDistanceWithin(float, float *, float *);
  void Collision_RayCylinder(f32, f32, f32, void *, void *, void *);
@@ -778,6 +810,17 @@ index 2dd7e3a28c7dcd32e01114557118f2cce488dc67..910c81f35bad67f25a81194ad372a199
  int Script_Start(int, int);
  int Script_IsRunning(int);
  int MapItem_StartPickup(ItemNode *);
+@@ -53,8 +50,8 @@ void Interact_UpdateViewRay(void) {
+         pitch = player_state.rotation.x - player_state.view_tilt_pitch;
+         if (pitch > 1.012291f) {
+             pitch = 1.012291f;
+-        } else if (pitch < -1.012291f) {
+-            pitch = -1.012291f;
++        } else if (pitch < -PlayerBody_LookDownLimit()) { /* PC: -1.012291f with the body off */
++            pitch = -PlayerBody_LookDownLimit();
+         }
+         heading = player_state.rotation.y;
+     } else {
 diff --git a/src/game/player/magic_ladder.c b/src/game/player/magic_ladder.c
 index 4de22ce7a94b1152afc14ce49dd13566f006b1d8..c066aebaf88d9b35c44ed52faa7708c0df934864 100644
 --- a/src/game/player/magic_ladder.c
@@ -1448,10 +1491,10 @@ index bf8c6b33fb9766311b354add70cb34a9460d0813..a338aa986f8c55383bbefb2d098748e2
      }
  }
 diff --git a/src/game/player/player_update.c b/src/game/player/player_update.c
-index 0bb4b0efa70e9591ff4b71939f79236f831481a0..f2f5cb17f01dcb5d0bb78040e29be399c760c460 100644
+index 0bb4b0efa70e9591ff4b71939f79236f831481a0..927f2ebe154af9552ffaf37f4e0c8cec9ad1836e 100644
 --- a/src/game/player/player_update.c
 +++ b/src/game/player/player_update.c
-@@ -8,9 +8,20 @@
+@@ -8,9 +8,21 @@
  #include "map/map.h"
  #include "model/model.h"
  #include "player/player.h"
@@ -1459,6 +1502,7 @@ index 0bb4b0efa70e9591ff4b71939f79236f831481a0..f2f5cb17f01dcb5d0bb78040e29be399
 +#include "port/twin_stick.h" /* PC: twin-stick controls */
 +#include "port/cinematic.h" /* PC: the cinematic camera */
 +#include "port/walk_keys.h" /* PC: W A S D as the game's walking buttons */
++float PlayerBody_LookDownLimit(void); /* PC: further down while the body shows (game/player_body.c) */
 +#include "input/pad.h"
  #include "effect/shot.h"
  #include "sound/sound.h"
@@ -1472,7 +1516,7 @@ index 0bb4b0efa70e9591ff4b71939f79236f831481a0..f2f5cb17f01dcb5d0bb78040e29be399
  
  static s32 swing_magic_frames;                    /* 0x447114 frames the swing-cast magic still runs */
  static s32 swing_magic_id;                        /* 0x447118 magic id cast from the swing */
-@@ -35,7 +46,8 @@ extern SoundLoadQueue sound_load_queue;
+@@ -35,7 +47,8 @@ extern SoundLoadQueue sound_load_queue;
  extern u16 pad_state[];
  extern u8 item_counts[];
  extern s8 game_options[];
@@ -1482,7 +1526,7 @@ index 0bb4b0efa70e9591ff4b71939f79236f831481a0..f2f5cb17f01dcb5d0bb78040e29be399
  extern int current_map_slot;
  extern u32 frame_counter;
  extern int sacrificial_mask_cooldown;              /* frames until the item 0x32 may launch its effect again */
-@@ -52,6 +64,29 @@ extern u16 step_right_button;              /* step right */
+@@ -52,6 +65,29 @@ extern u16 step_right_button;              /* step right */
  extern u16 step_left_button;              /* step left */
  extern u16 look_down_button;              /* look down */
  extern u16 look_up_button;              /* look up */
@@ -1512,7 +1556,7 @@ index 0bb4b0efa70e9591ff4b71939f79236f831481a0..f2f5cb17f01dcb5d0bb78040e29be399
  extern u16 attack_button;
  extern u16 magic_button;
  extern u16 action_button;              /* run; pressed: use what is in front */
-@@ -86,9 +121,6 @@ void (*item_step_handlers[8])(u16, u16) = {
+@@ -86,9 +122,6 @@ void (*item_step_handlers[8])(u16, u16) = {
      (void (*)(u16, u16))Player_HolsterWeapon, 0, 0, 0,
  };
  
@@ -1522,7 +1566,7 @@ index 0bb4b0efa70e9591ff4b71939f79236f831481a0..f2f5cb17f01dcb5d0bb78040e29be399
  int Sound_PlayFootstep(int);
  int Sound_PlayCommon(int);
  int Attack_LaunchMagicEffect(u16, void *, void *, void *, void *);
-@@ -114,8 +146,7 @@ void Attack_WearWeapon(int, int);
+@@ -114,8 +147,7 @@ void Attack_WearWeapon(int, int);
  void Attack_WearWornItem(int idx, int amount);
  
  extern u8 spell_levels[6][5];
@@ -1532,7 +1576,7 @@ index 0bb4b0efa70e9591ff4b71939f79236f831481a0..f2f5cb17f01dcb5d0bb78040e29be399
  extern LevelRecord weapon_level_records[70];
  extern LevelDef item_name_defs[0x17C];
  
-@@ -253,6 +284,12 @@ void Player_Update(void) {
+@@ -253,6 +285,12 @@ void Player_Update(void) {
      }
      held = pad_state[0];
      pressed = pad_state[1];
@@ -1545,7 +1589,15 @@ index 0bb4b0efa70e9591ff4b71939f79236f831481a0..f2f5cb17f01dcb5d0bb78040e29be399
      player_previous = player_state;
  
      PLAYER_STATUS(&player_state)->bit35 = FALSE;
-@@ -378,8 +415,15 @@ void Player_Update(void) {
+@@ -353,6 +391,7 @@ void Player_Update(void) {
+     } else {
+         PLAYER_STATUS(&player_state)->bit35 = FALSE;
+     }
++    port_controls_run_report(PLAYER_STATUS(&player_state)->bit35); /* PC: the L3 run toggle ends once he stops */
+     if ((menu_button & pressed) && !(action_button & pressed)) {
+         game_status.bit2 = TRUE;
+     }
+@@ -378,8 +417,15 @@ void Player_Update(void) {
      }
      if (game_status.player_control != 0 && !(game_status.update_hold_flags & 1)) {
          Player_Move(held, pressed);
@@ -1563,7 +1615,7 @@ index 0bb4b0efa70e9591ff4b71939f79236f831481a0..f2f5cb17f01dcb5d0bb78040e29be399
          Player_UpdateBreath();
          Player_UpdateAilmentImmunity();
          Player_UpdateDying();
-@@ -515,7 +559,7 @@ void Player_Update(void) {
+@@ -515,7 +561,7 @@ void Player_Update(void) {
      game_status.movement_input_enabled = 1;
  }
  
@@ -1572,7 +1624,7 @@ index 0bb4b0efa70e9591ff4b71939f79236f831481a0..f2f5cb17f01dcb5d0bb78040e29be399
  
  /* Draws the colours that lie over the screen (PlayerScreenTint). */
  void Player_DrawScreenTints(void) {
-@@ -890,11 +934,10 @@ void Player_SwingWeapon(u16 held, u16 pressed) {
+@@ -890,11 +936,10 @@ void Player_SwingWeapon(u16 held, u16 pressed) {
      }
  }
  
@@ -1585,7 +1637,7 @@ index 0bb4b0efa70e9591ff4b71939f79236f831481a0..f2f5cb17f01dcb5d0bb78040e29be399
  }
  
  /* Handler of an item that shoots: on the button, starts the motion and launches the item's shot. */
-@@ -921,7 +964,7 @@ void Player_FireProjectile(u16 held, u16 pressed) {
+@@ -921,7 +966,7 @@ void Player_FireProjectile(u16 held, u16 pressed) {
      }
  }
  
@@ -1594,7 +1646,7 @@ index 0bb4b0efa70e9591ff4b71939f79236f831481a0..f2f5cb17f01dcb5d0bb78040e29be399
  static u8 D_0057A348[8] __attribute__((section(".bss")));  /* 0x57A348 the eight bytes before the requests */
  static Unk1B1470Request bow_shot_requests[32];                     /* 0x57A350 the bow's requests, one per shot */
  
-@@ -1019,11 +1062,12 @@ void Player_HolsterWeapon(void) {
+@@ -1019,11 +1064,12 @@ void Player_HolsterWeapon(void) {
      ModelMotion_Step(WEAPON_MODEL);
      if (MODEL_CHANNEL(WEAPON_MODEL)->blend_left == 0) {
          Effect_FreePlayerWeaponKinds();
@@ -1609,7 +1661,7 @@ index 0bb4b0efa70e9591ff4b71939f79236f831481a0..f2f5cb17f01dcb5d0bb78040e29be399
  
  int Player_CanFireAtAim(void) {
      float vec[4];
-@@ -1039,8 +1083,6 @@ int Player_CanFireAtAim(void) {
+@@ -1039,8 +1085,6 @@ int Player_CanFireAtAim(void) {
      return result;
  }
  
@@ -1618,7 +1670,7 @@ index 0bb4b0efa70e9591ff4b71939f79236f831481a0..f2f5cb17f01dcb5d0bb78040e29be399
  
  void Player_UpdateWeaponAim(void) {
      float vec[4];
-@@ -1060,11 +1102,6 @@ extern f32 identity_matrix[16];
+@@ -1060,11 +1104,6 @@ extern f32 identity_matrix[16];
  
  /* the pad bits of each control */
  
@@ -1630,7 +1682,7 @@ index 0bb4b0efa70e9591ff4b71939f79236f831481a0..f2f5cb17f01dcb5d0bb78040e29be399
  float Angle_Wrap(float);
  int Angle_Approach(float *, float, float);
  int Sound_PlayMap(int);
-@@ -1074,8 +1111,8 @@ void Player_FindFloorMaterial(void);
+@@ -1074,8 +1113,8 @@ void Player_FindFloorMaterial(void);
  void Player_CollideWithEntities(int);
  void Player_CollideWithMapObjects(int);
  
@@ -1641,7 +1693,7 @@ index 0bb4b0efa70e9591ff4b71939f79236f831481a0..f2f5cb17f01dcb5d0bb78040e29be399
  
  #define STEP_LENGTH 25.0f
  
-@@ -1348,6 +1385,30 @@ void Player_Move(u16 buttons, u16 unused_pressed) {
+@@ -1348,6 +1387,30 @@ void Player_Move(u16 buttons, u16 unused_pressed) {
          }
      }
  
@@ -1672,7 +1724,17 @@ index 0bb4b0efa70e9591ff4b71939f79236f831481a0..f2f5cb17f01dcb5d0bb78040e29be399
      /* falling */
      if (game_status.player_control != 0 && !(game_status.update_hold_flags & 1) && !((s32)(player_state.status_bits >> 36) & 1)) {
          if ((s32)(player_state.status_bits >> 33) & 1) {
-@@ -1365,6 +1426,21 @@ void Player_Move(u16 buttons, u16 unused_pressed) {
+@@ -1360,18 +1423,38 @@ void Player_Move(u16 buttons, u16 unused_pressed) {
+     }
+ 
+     delta.y = player_state.turn_speed;
++    if (port_turn_speed() != 1.0f) {
++        /* PC: the player menu's Turn Speed (port_turn_speed): the keys', d-pad's and sticks' turn this many times
++           the PS2's, its build-up and easing off along with it; the mouse's comes after */
++        delta.y *= port_turn_speed();
++    }
+     delta.x = player_state.look_speed;
+     if ((u16)player_state.timed_flags[4] != 0) {
          delta.x *= 0.5f;
          delta.y *= 0.5f;
      }
@@ -1694,7 +1756,16 @@ index 0bb4b0efa70e9591ff4b71939f79236f831481a0..f2f5cb17f01dcb5d0bb78040e29be399
      player_state.rotation.y = Angle_Wrap(player_state.rotation.y + delta.y);
      player_state.rotation.x += delta.x;
      if (player_state.rotation.x > 1.012291f) {
-@@ -1447,7 +1523,7 @@ void Player_Move(u16 buttons, u16 unused_pressed) {
+         player_state.rotation.x = 1.012291f;
+     }
+-    if (player_state.rotation.x < -1.012291f) {
+-        player_state.rotation.x = -1.012291f;
++    if (player_state.rotation.x < -PlayerBody_LookDownLimit()) { /* PC: -1.012291f with the body off */
++        player_state.rotation.x = -PlayerBody_LookDownLimit();
+     }
+ 
+     delta.z = player_state.walk_speed;
+@@ -1447,7 +1530,7 @@ void Player_Move(u16 buttons, u16 unused_pressed) {
      }
  
      if ((s32)(player_state.status_bits >> 37) & 1) {
@@ -1703,7 +1774,7 @@ index 0bb4b0efa70e9591ff4b71939f79236f831481a0..f2f5cb17f01dcb5d0bb78040e29be399
          if (player_state.landing_dip_frame++ >= player_state.landing_dip_frames) {
              player_state.status_bits &= ~PLAYER_FLAG_37;
              player_state.landing_dip_offset = 0.0f;
-@@ -1500,7 +1576,7 @@ void Player_Move(u16 buttons, u16 unused_pressed) {
+@@ -1500,7 +1583,7 @@ void Player_Move(u16 buttons, u16 unused_pressed) {
          }
      }
  
@@ -1712,7 +1783,7 @@ index 0bb4b0efa70e9591ff4b71939f79236f831481a0..f2f5cb17f01dcb5d0bb78040e29be399
          player_state.hp_now = 0;
          player_state.hp_bar_level = 0;
          Player_UpdateDying();
-@@ -1509,7 +1585,7 @@ void Player_Move(u16 buttons, u16 unused_pressed) {
+@@ -1509,7 +1592,7 @@ void Player_Move(u16 buttons, u16 unused_pressed) {
  
  /* What the ground under the player does to him: death, poison (by chance or at once), damage, or experience. */
  void Player_ApplyGroundEffects(void) {
@@ -1721,7 +1792,7 @@ index 0bb4b0efa70e9591ff4b71939f79236f831481a0..f2f5cb17f01dcb5d0bb78040e29be399
          player_state.hp_now = 0;
          player_state.hp_bar_level = 0;
          if (player_state.death_timer == 0) {
-@@ -1575,7 +1651,7 @@ void Player_TakeFallDamage(float speed) {
+@@ -1575,7 +1658,7 @@ void Player_TakeFallDamage(float speed) {
      if (player_state.stepped_on_entity != 0) {
          amount = amount * 60 / 100;
      } else if ((player_state.status_bits >> 38 & 1) == 1) {
@@ -1730,7 +1801,7 @@ index 0bb4b0efa70e9591ff4b71939f79236f831481a0..f2f5cb17f01dcb5d0bb78040e29be399
              amount = amount * 80 / 100;
          }
      }
-@@ -1608,7 +1684,7 @@ void Player_StopWalking(void) {
+@@ -1608,7 +1691,7 @@ void Player_StopWalking(void) {
      player_state.look_speed = 0.0f;
      player_state.turn_speed = 0.0f;
      player_state.stride_phase = 0;
@@ -1739,7 +1810,7 @@ index 0bb4b0efa70e9591ff4b71939f79236f831481a0..f2f5cb17f01dcb5d0bb78040e29be399
  }
  
  /* The breath bar under water (status bit 39, which Player_CollideWithMap sets while the water surface, strip
-@@ -1623,7 +1699,7 @@ void Player_UpdateBreath(void) {
+@@ -1623,7 +1706,7 @@ void Player_UpdateBreath(void) {
      int filled;
  
      player = &player_state;
@@ -1748,7 +1819,7 @@ index 0bb4b0efa70e9591ff4b71939f79236f831481a0..f2f5cb17f01dcb5d0bb78040e29be399
      is_set = (player->status_bits >> 39) & 1;
      if (is_set != was_set) {
          if (is_set != 0) {
-@@ -1962,7 +2038,7 @@ void Player_RecomputeStats(void) {
+@@ -1962,7 +2045,7 @@ void Player_RecomputeStats(void) {
      player_state.magic = player_state.magic_base;
      Player_SumWornBonuses();
      player_state.max_weight = player_state.power * 3 + 80;

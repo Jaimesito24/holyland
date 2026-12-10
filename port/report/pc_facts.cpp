@@ -22,6 +22,11 @@
 #include <unistd.h>
 extern char **environ;
 #endif
+#ifdef __APPLE__
+#include <crt_externs.h>
+#include <mach/mach.h>
+#include <sys/sysctl.h>
+#endif
 
 namespace report {
 namespace {
@@ -69,8 +74,19 @@ std::string unquoted(std::string text) {
     return text;
 }
 
+#ifndef __APPLE__
 long long kilobytes_after(const char *path, std::string_view key) {
     return std::atoll(line_after(path, key).c_str());
+}
+#endif
+#endif
+
+#ifdef __APPLE__
+// A text sysctl ("Apple M5", "27.2.1"); "" when none
+std::string sysctl_text(const char *name) {
+    char text[256] = {};
+    size_t size = sizeof(text) - 1;
+    return sysctlbyname(name, text, &size, nullptr, 0) == 0 ? text : "";
 }
 #endif
 
@@ -88,6 +104,10 @@ std::string cpu_name() {
             return "?";
         return name.substr(first, name.find_last_not_of(' ') - first + 1);
     }
+#elif defined(__APPLE__)
+    const std::string name = sysctl_text("machdep.cpu.brand_string");
+    if (!name.empty())
+        return name;
 #endif
     return "?";
 }
@@ -156,6 +176,12 @@ std::string os_facts() {
     if (wine != nullptr)
         out += format(" (Wine %s)", wine());
     return out + "\n";
+#elif defined(__APPLE__)
+    std::string out = "System: macOS " + sysctl_text("kern.osproductversion");
+    utsname name{};
+    if (uname(&name) == 0)
+        out += format(" (%s %s %s)", name.sysname, name.release, name.machine);
+    return out + "\n";
 #else
     std::string out = "System: " + unquoted(line_after("/etc/os-release", "PRETTY_NAME="));
     utsname name{};
@@ -185,6 +211,21 @@ std::string memory_facts() {
         return "Memory: ?\n";
     return format("Memory: %llu MB, %llu MB free\n", (unsigned long long)(status.ullTotalPhys >> 20),
                   (unsigned long long)(status.ullAvailPhys >> 20));
+#elif defined(__APPLE__)
+    uint64_t total = 0;
+    size_t size = sizeof(total);
+    if (sysctlbyname("hw.memsize", &total, &size, nullptr, 0) != 0)
+        return "Memory: ?\n";
+    vm_statistics64_data_t vm{};
+    mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
+    vm_size_t page = 0;
+    if (host_page_size(mach_host_self(), &page) != KERN_SUCCESS ||
+        host_statistics64(mach_host_self(), HOST_VM_INFO64, (host_info64_t)&vm, &count) != KERN_SUCCESS)
+        return format("Memory: %llu MB, ? MB free\n", (unsigned long long)(total >> 20));
+    // free: the free pages and the inactive ones, which the system hands out first
+    const uint64_t free_bytes = ((uint64_t)vm.free_count + vm.inactive_count) * page;
+    return format("Memory: %llu MB, %llu MB free\n", (unsigned long long)(total >> 20),
+                  (unsigned long long)(free_bytes >> 20));
 #else
     return format("Memory: %lld MB, %lld MB free\n", kilobytes_after("/proc/meminfo", "MemTotal:") / 1024,
                   kilobytes_after("/proc/meminfo", "MemAvailable:") / 1024);
@@ -198,6 +239,15 @@ std::string process_memory_facts(const char *what) {
         return {};
     return format("%s: %llu MB now, %llu MB at most\n", what, (unsigned long long)(counters.WorkingSetSize >> 20),
                   (unsigned long long)(counters.PeakWorkingSetSize >> 20));
+#elif defined(__APPLE__)
+    // the footprint (Activity Monitor's "Memory", host_load.c's) and its peak
+    task_vm_info_data_t info{};
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) != KERN_SUCCESS ||
+        count < TASK_VM_INFO_REV3_COUNT)
+        return {};
+    return format("%s: %llu MB now, %llu MB at most\n", what, (unsigned long long)(info.phys_footprint >> 20),
+                  (unsigned long long)(info.ledger_phys_footprint_peak >> 20));
 #else
     return format("%s: %lld MB now, %lld MB at most\n", what, kilobytes_after("/proc/self/status", "VmRSS:") / 1024,
                   kilobytes_after("/proc/self/status", "VmHWM:") / 1024);
@@ -215,6 +265,16 @@ std::string disk_facts(const std::filesystem::path &folder) {
 std::string this_command_line() {
 #ifdef _WIN32
     return narrow(GetCommandLineW());
+#elif defined(__APPLE__)
+    std::string line;
+    char **argv = *_NSGetArgv();
+    for (int i = 0; i < *_NSGetArgc(); i++) {
+        const std::string arg = argv[i];
+        if (!line.empty())
+            line += ' ';
+        line += arg.find(' ') != std::string::npos ? "\"" + arg + "\"" : arg;
+    }
+    return line;
 #else
     std::ifstream in("/proc/self/cmdline", std::ios::binary);
     std::string line, arg;

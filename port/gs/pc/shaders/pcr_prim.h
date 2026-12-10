@@ -152,6 +152,8 @@ layout(set = 1, binding = 6, std430) buffer Trace {
     uvec4 rec[];
 } u_trace;
 vec2 trace_dz; // (main, where tracing: Z's change a pixel across and down, from uniform control flow)
+uint trace_mask; // (main: gl_SampleMaskIn[0], read there, not in trace: MoltenVK's SPIRV-Cross hands that built-in to a
+                 // function as an array, and Metal refuses the shader)
 
 bool traced() {
     return pc.trace_xy != PCR_NO_TRACE && uvec2(gl_FragCoord.xy) == uvec2(pc.trace_xy & 0xFFFFu, pc.trace_xy >> 16);
@@ -190,7 +192,7 @@ void trace(uint outcome, uvec4 c) {
     uint decal = (pc.flags & PCR_F_DECAL) != 0u ? 1u : 0u; // (marked)
     u_trace.rec[i * 3u] = uvec4(pc.trace_draw, uint(gl_PrimitiveID), floatBitsToUint(gl_FragCoord.z / pc.zscale),
                                 floatBitsToUint(trace_dz.x));
-    u_trace.rec[i * 3u + 1u] = uvec4(floatBitsToUint(trace_dz.y), PCR_SAMPLE_MASK_IN, uint(sample_id), rgba);
+    u_trace.rec[i * 3u + 1u] = uvec4(floatBitsToUint(trace_dz.y), trace_mask, uint(sample_id), rgba);
     u_trace.rec[i * 3u + 2u] = uvec4(pass | outcome << 4 | decal << 8, 0u, 0u, 0u);
 }
 
@@ -718,6 +720,9 @@ void main() {
 #endif
 #ifdef PCR_RECORDS
     pcr_take_record();
+#endif
+#ifndef SCN_NO_TRACE
+    trace_mask = uint(gl_SampleMaskIn[0]);
 #endif
 #ifdef SCN_FIRST_DRAW
     // (drawn only where this triangle was the first drawn: the pixel the GS's DATE lets it draw)

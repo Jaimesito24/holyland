@@ -25,6 +25,7 @@ extern "C" {
 #include "port/hands.h"
 #include "port/hud_fade.h"
 #include "port/host.h"
+#include "port/hud_layout.h"
 #include "port/live_settings.h"
 #include "port/own_text.h"
 #include "port/overlay.h"
@@ -575,8 +576,8 @@ const SettingRow display_rows[] = {
      "Off: can tear.\nOn: waits for the screen's refresh.\nAdaptive: FreeSync or G-Sync (must be on in your system's "
      "display settings too).",
      RowKind::choice, syncs, {}, get_sync, set_sync, nullptr, nullptr, nullptr, nullptr, sync_overridden},
-    {"FPS Counter", "Top right corner. F3 shows and hides it in play.", RowKind::toggle, on_off, {}, get_fps,
-     set_fps},
+    {"FPS Counter", "Top right corner, unless moved with Edit HUD Layout (Interface). F3 shows and hides it in play.",
+     RowKind::toggle, on_off, {}, get_fps, set_fps},
     {"Screen", "", RowKind::heading},
     {"Screen Shader",
      "Draws the picture the way a CRT TV shows it. Replaces the Scaling Filter.\nScanlines: dark gaps between "
@@ -1069,6 +1070,25 @@ void set_instant_wasd(int on) {
     changed();
 }
 
+int get_run_toggle() {
+    return port_controls_run_toggle() != 0;
+}
+void set_run_toggle(int on) {
+    port_controls_set_run_toggle(on);
+    changed();
+}
+
+int get_turn_speed() {
+    return port_options.turn_speed;
+}
+void set_turn_speed(int percent) {
+    port_settings.turn_speed = port_options.turn_speed = percent;
+    changed();
+}
+void describe_turn_speed(int percent, char *out, size_t size) {
+    std::snprintf(out, size, percent == 100 ? port_own_text("%.1fx (Original)") : "%.1fx", double(percent) / 100.0);
+}
+
 int get_sensitivity() {
     return int(std::lround(port_controls_mouse_sensitivity() * 100.0));
 }
@@ -1144,6 +1164,14 @@ const SettingRow controls_rows[] = {
     {"Instant WASD Acceleration",
      "W A S D walk at full speed at once. Off: they speed up and slow down as the game's own walking does.",
      RowKind::toggle, on_off, {}, get_instant_wasd, set_instant_wasd},
+    {"L3 Run Toggle",
+     "Press L3 (the left stick) to run without holding a button. It stops when you stop moving or press L3 again.",
+     RowKind::toggle, on_off, {}, get_run_toggle, set_run_toggle},
+    {"Turn Speed",
+     "How fast the arrow keys, J and L, the d-pad and the sticks turn you left and right. The mouse has its own "
+     "sensitivity below.",
+     RowKind::number, {}, {PORT_TURN_SPEED_LOW, PORT_TURN_SPEED_HIGH, 10}, get_turn_speed, set_turn_speed, nullptr,
+     describe_turn_speed},
     {"Trigger Press Point", "How far LT and RT are pulled before they press. Lower presses sooner.", RowKind::number,
      {}, {PORT_TRIGGER_PRESS_MIN, PORT_TRIGGER_PRESS_MAX, 5}, get_trigger_press, set_trigger_press, nullptr,
      describe_trigger_press},
@@ -1279,6 +1307,27 @@ void set_detailed_notices(int on) {
     port_settings.detailed_notices = port_options.detailed_notices = on;
     changed();
 }
+int get_dialogue_bottom() {
+    return port_options.dialogue_bottom != 0;
+}
+void set_dialogue_bottom(int on) {
+    port_settings.dialogue_bottom = port_options.dialogue_bottom = on;
+    changed();
+}
+int get_player_body() {
+    return port_options.player_body != 0;
+}
+void set_player_body(int on) {
+    port_settings.player_body = port_options.player_body = on;
+    changed();
+}
+int get_weapon_ready() {
+    return port_options.weapon_ready != 0;
+}
+void set_weapon_ready(int on) {
+    port_settings.weapon_ready = port_options.weapon_ready = on;
+    changed();
+}
 int get_instant_smith() {
     return port_options.instant_smith != 0;
 }
@@ -1374,8 +1423,10 @@ int get_bar_place() {
     return int(port_stats_options.bar_place);
 }
 void set_bar_place(int place) {
-    if (place >= 0 && place < PORT_STATS_BAR_PLACE_COUNT)
+    if (place >= 0 && place < PORT_STATS_BAR_PLACE_COUNT && place != int(port_stats_options.bar_place)) {
         port_stats_options.bar_place = PortStatsBarPlace(place);
+        port_hud_reset(PORT_HUD_ENEMY_BAR); // (a place chosen: the bar there, not where the HUD layout had it)
+    }
     changed();
 }
 int get_stats_panel() {
@@ -1416,6 +1467,9 @@ int get_minimap_corner() {
     return port_automap.minimap_corner;
 }
 void set_minimap_corner(int corner) {
+    if (corner != port_automap.minimap_corner) {
+        port_hud_reset(PORT_HUD_MINIMAP); // (a corner chosen: the minimap there, not where the HUD layout had it)
+    }
     port_automap.minimap_corner = corner;
     map_changed();
 }
@@ -1524,6 +1578,9 @@ int get_hands_corner() {
     return int(port_hands.corner);
 }
 void set_hands_corner(int corner) {
+    if (corner != int(port_hands.corner)) {
+        port_hud_reset(PORT_HUD_QUICK_SLOTS); // (a corner chosen: the slots there, not where the HUD layout had them)
+    }
     port_hands_set_corner(PortHandsCorner(corner));
 }
 const Choice hands_layouts[] = {{"Cross-Shaped", PORT_HANDS_LAYOUT_CROSS}, {"Row", PORT_HANDS_LAYOUT_ROW}};
@@ -1848,6 +1905,10 @@ const SettingRow gameplay_rows[] = {
      "the new Physical and Magic Power.", RowKind::toggle, on_off, {}, get_detailed_notices, set_detailed_notices},
     {"Instant Smith", "Smith repairs and upgrades finish instantly. Also shows the stat changes.",
      RowKind::toggle, on_off, {}, get_instant_smith, set_instant_smith},
+    {"Body When Looking Down", "Legs and feet below you when you look down (an Expedition Archer's, so they will not "
+     "match your armor). Experimental.", RowKind::toggle, on_off, {}, get_player_body, set_player_body},
+    {"Weapon in Hand", "Your arm and weapon stay in view at the lower right, held ready, instead of showing only "
+     "while you attack. Experimental.", RowKind::toggle, on_off, {}, get_weapon_ready, set_weapon_ready},
     {"Smith Job Timers", "Receive at the smith lists every item he holds. Items not ready are greyed, with the time "
      "left.", RowKind::toggle, on_off, {}, get_smith_jobs, set_smith_jobs},
     {"Difficulty", "", RowKind::heading},
@@ -1878,26 +1939,48 @@ const SettingRow gameplay_rows[] = {
      hands_on},
 };
 
+// ---- The HUD layout (PLAN 7.13, port/ui/hud_editor.hpp) -----------------------------------------------------------
+void edit_hud() {
+    port_player_ui_hud_edit(); // (when the press is done: the menu closes and the editor opens over the game)
+}
+void reset_hud() {
+    port_hud_reset_all();
+    changed();
+}
+bool hud_moved() {
+    return port_hud_any_moved() != 0;
+}
+
 const SettingRow interface_rows[] = {
-    {"Menus", "", RowKind::heading},
-    {"Item Categories", "The menu's Item screen lists categories first (Consumables, Maps, and so on), then the "
-     "chosen category's items.", RowKind::toggle, on_off, {}, get_item_categories, set_item_categories},
-    {"Mark Equipped Items", "Shops and the blacksmith show (E) after the items you have equipped.", RowKind::toggle,
-     on_off, {}, get_equipped_mark, set_equipped_mark},
     {"HUD", "", RowKind::heading},
+    {"Edit HUD Layout",
+     "Move and size the health and magic bars, the minimap and its compass, the quick slots, the enemy health bar, "
+     "the ailment timers, the hit log and the FPS counter: drag them anywhere, as in other games' edit modes. The "
+     "game holds still meanwhile. Works in play.",
+     RowKind::action, {}, {}, nullptr, nullptr, edit_hud},
+    {"Reset HUD Layout", "Puts every piece of the HUD back in its own place.", RowKind::action, {}, {}, nullptr, nullptr,
+     reset_hud, nullptr, nullptr, hud_moved},
     {"Fade When Idle",
      "The health and magic bars, quick slots, minimap and ailment timers fade after a few seconds without attacking, "
      "casting or using an item, and come back when you do, or when you are hurt or healed.\nDim: to a quarter. "
      "Hide: completely.",
      RowKind::choice, hud_fades, {}, get_hud_fade, set_hud_fade},
+    {"Menus", "", RowKind::heading},
+    {"Item Categories", "The menu's Item screen lists categories first (Consumables, Maps, and so on), then the "
+     "chosen category's items.", RowKind::toggle, on_off, {}, get_item_categories, set_item_categories},
+    {"Mark Equipped Items", "Shops and the blacksmith show (E) after the items you have equipped.", RowKind::toggle,
+     on_off, {}, get_equipped_mark, set_equipped_mark},
+    {"Dialogue at the Bottom", "Conversations appear near the bottom of the screen, centred, over a faint band "
+     "instead of darkening the whole picture.", RowKind::toggle, on_off, {}, get_dialogue_bottom, set_dialogue_bottom},
     {"Map", "", RowKind::heading},
     {"Automap",
      "A map of where you have been, kept with each save. Opened by its key (M unless changed); the game waits while "
      "it is open.",
      RowKind::toggle, on_off, {}, get_automap, set_automap},
     {"Minimap", "", RowKind::toggle, on_off, {}, get_minimap, set_minimap, nullptr, nullptr, nullptr, automap_on},
-    {"Minimap Position", "", RowKind::choice, minimap_corners, {}, get_minimap_corner, set_minimap_corner, nullptr,
-     nullptr, nullptr, minimap_on},
+    {"Minimap Position", "Choosing a corner puts the minimap back there from where Edit HUD Layout put it.",
+     RowKind::choice, minimap_corners, {}, get_minimap_corner, set_minimap_corner, nullptr, nullptr, nullptr,
+     minimap_on},
     {"Minimap Size", "Percent of the picture.", RowKind::number, {}, {10, 45, 1}, get_minimap_size, set_minimap_size,
      nullptr, describe_minimap_size, nullptr, minimap_on},
     {"Minimap Range", "How far from you the minimap shows, in game units.", RowKind::number, {}, {20, 120, 5},

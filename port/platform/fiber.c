@@ -52,7 +52,11 @@ int port_fpu_round_nearest;
 /* The game's threads compute as the EE's FPU does (port/include/port/platform.h); with --fpu-round
    nearest, in the host's mode */
 uint32_t port_ee_mxcsr(void) {
+#if defined(__aarch64__)
+    return port_fpu_round_nearest ? PORT_FPCR_HOST : PORT_FPCR_EE;
+#else
     return port_fpu_round_nearest ? PORT_MXCSR_HOST : PORT_MXCSR_EE;
+#endif
 }
 
 static PortFiber host_fiber;
@@ -72,11 +76,14 @@ void port_fiber_start(PortFiber *fiber);
    Windows x64 keeps rbx, rbp, rdi, rsi, r12..r15 and xmm6..xmm15 across a call, and a thread's
    stack bounds in its TEB (gs:0x08 StackBase, gs:0x10 StackLimit, gs:0x1478 DeallocationStack),
    which exception dispatch checks frames against: each fiber carries its own. System V keeps rbx,
-   rbp, r12..r15. Both keep MXCSR's and the x87 control word's modes. A new fiber's stack is laid out
-   as if it had switched away, with the trampoline as its return address and itself in r12. */
+   rbp, r12..r15. Both keep MXCSR's and the x87 control word's modes. AArch64 (macOS's Mach-O here) keeps
+   x19..x28, x29 (the frame pointer), x30 (the return address), d8..d15 and FPCR's modes; a fiber keeps
+   FPSR's flags as its own too, as it does MXCSR's on x86. A new fiber's stack is laid out as if it had
+   switched away, with the trampoline as its return address and itself in r12 (x19 on arm64). */
 #ifdef _WIN32
 #define SWAP_FRAME_SIZE 264 /* the xmm block (168), the TEB's three, eight registers, the return */
 #define SWAP_MXCSR_AT 160
+#define SWAP_MXCSR_KEEP PORT_MXCSR_FLAGS /* what a state's fiber keeps of its MXCSR (port_fiber_state) */
 __asm__(".pushsection .text\n" /* and back to the section the compiler was in, after */
         ".globl port_fiber_swap\n"
         ".def port_fiber_swap; .scl 2; .type 32; .endef\n"
@@ -143,59 +150,58 @@ __asm__(".pushsection .text\n" /* and back to the section the compiler was in, a
         "    call port_fiber_start\n"
         "    ud2\n"
         ".popsection\n");
-#elif defined(__aarch64__) && defined(__APPLE__)
-/* arm64 macOS (AAPCS64): x19..x28, the frame pointer x29, the link register x30 and the low halves of
-   v8..v15 (d8..d15) are kept across a call, and FPCR's modes, which stand for MXCSR's: each fiber keeps its own
-   (the EE's float mode, port/include/port/platform.h). x18 is Darwin's and is left alone. A new fiber's frame
-   has the trampoline as x30 and the fiber in x19. */
-#define SWAP_FRAME_SIZE 176 /* x19..x30 (96), d8..d15 (64), FPCR (8), padded to 16 */
-#define SWAP_MXCSR_AT 160   /* (FPCR's low word: its modes; it holds no flags) */
-__asm__(".pushsection __TEXT,__text,regular,pure_instructions\n"
+#elif defined(__APPLE__) && defined(__aarch64__)
+#define SWAP_FRAME_SIZE 176 /* FPCR and FPSR (16), d8..d15 (64), x19..x28 (80), x29 and x30 */
+#define SWAP_MXCSR_AT 0     /* (FPCR) */
+#define SWAP_MXCSR_KEEP 0u  /* FPCR is the mode alone: the flags are FPSR's, which a state keeps */
+/* Mach-O: names take a leading underscore, and there is no .pushsection (the compiler names each of
+   its own functions' sections). sp stays a multiple of 16 throughout. */
+__asm__(".text\n"
         ".globl _port_fiber_swap\n"
         ".p2align 2\n"
-        "_port_fiber_swap:\n" /* x0: where to leave this fiber's sp, x1: the sp to resume */
+        "_port_fiber_swap:\n"
         "    sub sp, sp, #176\n"
-        "    stp x19, x20, [sp, #0]\n"
-        "    stp x21, x22, [sp, #16]\n"
-        "    stp x23, x24, [sp, #32]\n"
-        "    stp x25, x26, [sp, #48]\n"
-        "    stp x27, x28, [sp, #64]\n"
-        "    stp x29, x30, [sp, #80]\n"
-        "    stp d8, d9, [sp, #96]\n"
-        "    stp d10, d11, [sp, #112]\n"
-        "    stp d12, d13, [sp, #128]\n"
-        "    stp d14, d15, [sp, #144]\n"
+        "    stp x29, x30, [sp, #160]\n"
+        "    stp x27, x28, [sp, #144]\n"
+        "    stp x25, x26, [sp, #128]\n"
+        "    stp x23, x24, [sp, #112]\n"
+        "    stp x21, x22, [sp, #96]\n"
+        "    stp x19, x20, [sp, #80]\n"
+        "    stp d14, d15, [sp, #64]\n"
+        "    stp d12, d13, [sp, #48]\n"
+        "    stp d10, d11, [sp, #32]\n"
+        "    stp d8, d9, [sp, #16]\n"
         "    mrs x9, fpcr\n"
-        "    str x9, [sp, #160]\n"
+        "    mrs x10, fpsr\n"
+        "    stp x9, x10, [sp]\n"
         "    mov x9, sp\n"
         "    str x9, [x0]\n"
         "    mov sp, x1\n"
-        "    ldr x9, [sp, #160]\n"
+        "    ldp x9, x10, [sp]\n"
         "    msr fpcr, x9\n"
-        "    ldp d14, d15, [sp, #144]\n"
-        "    ldp d12, d13, [sp, #128]\n"
-        "    ldp d10, d11, [sp, #112]\n"
-        "    ldp d8, d9, [sp, #96]\n"
-        "    ldp x29, x30, [sp, #80]\n"
-        "    ldp x27, x28, [sp, #64]\n"
-        "    ldp x25, x26, [sp, #48]\n"
-        "    ldp x23, x24, [sp, #32]\n"
-        "    ldp x21, x22, [sp, #16]\n"
-        "    ldp x19, x20, [sp, #0]\n"
+        "    msr fpsr, x10\n"
+        "    ldp d8, d9, [sp, #16]\n"
+        "    ldp d10, d11, [sp, #32]\n"
+        "    ldp d12, d13, [sp, #48]\n"
+        "    ldp d14, d15, [sp, #64]\n"
+        "    ldp x19, x20, [sp, #80]\n"
+        "    ldp x21, x22, [sp, #96]\n"
+        "    ldp x23, x24, [sp, #112]\n"
+        "    ldp x25, x26, [sp, #128]\n"
+        "    ldp x27, x28, [sp, #144]\n"
+        "    ldp x29, x30, [sp, #160]\n"
         "    add sp, sp, #176\n"
         "    ret\n"
         ".globl _port_fiber_trampoline\n"
         ".p2align 2\n"
-        "_port_fiber_trampoline:\n" /* a new fiber's first return lands here, the fiber in x19 */
+        "_port_fiber_trampoline:\n"
         "    mov x0, x19\n"
         "    bl _port_fiber_start\n"
-        "    brk #1\n"
-        ".popsection\n");
-#elif defined(__aarch64__)
-#error "port/platform/fiber.c: the AArch64 switch is written for arm64 macOS (Mach-O) only"
+        "    brk #1\n");
 #else
 #define SWAP_FRAME_SIZE 64 /* MXCSR and the control word (8), six registers, the return */
 #define SWAP_MXCSR_AT 0
+#define SWAP_MXCSR_KEEP PORT_MXCSR_FLAGS
 __asm__(".pushsection .text\n" /* and back to the section the compiler was in, after */
         ".globl port_fiber_swap\n"
         ".type port_fiber_swap, @function\n"
@@ -328,7 +334,7 @@ PortFiber *port_fiber_create(size_t stack_size, void (*entry)(void *), void *arg
     unsigned char *top;
     uint64_t *frame;
     uint32_t mxcsr;
-#if !defined(__aarch64__)
+#if defined(__x86_64__) || defined(__i386__)
     uint16_t control;
 #endif
     int slot;
@@ -363,9 +369,9 @@ PortFiber *port_fiber_create(size_t stack_size, void (*entry)(void *), void *arg
 #endif
 
     /* the frame port_fiber_swap pops: the EE's float mode and the host's x87 control word, the fiber
-       in r12, the trampoline */
+       in r12, the trampoline (on arm64: FPCR, the fiber in x19) */
     mxcsr = port_ee_mxcsr();
-#if !defined(__aarch64__)
+#if defined(__x86_64__) || defined(__i386__)
     __asm__ volatile("fnstcw %0" : "=m"(control));
 #endif
     top = slot_top(slot);
@@ -375,17 +381,17 @@ PortFiber *port_fiber_create(size_t stack_size, void (*entry)(void *), void *arg
     memset(top - stack_size, 0, stack_size);
     frame = (uint64_t *)(top - 16 - SWAP_FRAME_SIZE);
     memset(frame, 0, SWAP_FRAME_SIZE);
-#if defined(__aarch64__)
-    frame[0] = (uint64_t)(uintptr_t)fiber;                   /* x19 */
-    frame[11] = (uint64_t)(uintptr_t)port_fiber_trampoline; /* x30 (x29, the frame chain's end, stays 0) */
-    frame[20] = mxcsr;                                       /* FPCR: the EE's float mode */
-#elif defined(_WIN32)
+#ifdef _WIN32
     frame[20] = (uint64_t)mxcsr | ((uint64_t)control << 32); /* at 160 and 164 */
     frame[21] = (uint64_t)(uintptr_t)(top - stack_size);      /* DeallocationStack */
     frame[22] = (uint64_t)(uintptr_t)(top - stack_size);      /* StackLimit */
     frame[23] = (uint64_t)(uintptr_t)top;                     /* StackBase */
     frame[27] = (uint64_t)(uintptr_t)fiber;                   /* r12 */
     frame[32] = (uint64_t)(uintptr_t)port_fiber_trampoline;
+#elif defined(__aarch64__)
+    frame[0] = mxcsr;                                       /* FPCR (FPSR, frame[1], starts with no flags) */
+    frame[10] = (uint64_t)(uintptr_t)fiber;                 /* x19 */
+    frame[21] = (uint64_t)(uintptr_t)port_fiber_trampoline; /* x30 (x29, frame[20], is 0: the frame chain ends) */
 #else
     frame[0] = (uint64_t)mxcsr | ((uint64_t)control << 32);
     frame[4] = (uint64_t)(uintptr_t)fiber; /* r12 */
@@ -454,7 +460,7 @@ void port_fiber_state(PortStateIo *io) {
                 uint32_t mxcsr;
 
                 memcpy(&mxcsr, sp + SWAP_MXCSR_AT, 4);
-                mxcsr = (mxcsr & PORT_MXCSR_FLAGS) | port_ee_mxcsr();
+                mxcsr = (mxcsr & SWAP_MXCSR_KEEP) | port_ee_mxcsr();
                 memcpy(sp + SWAP_MXCSR_AT, &mxcsr, 4);
             }
         }

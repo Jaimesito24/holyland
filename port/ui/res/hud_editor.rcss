@@ -1,0 +1,259 @@
+/* The HUD layout editor's look (hud_editor.rml): the menu's palette (kf4.rcss) over the game held still. A faint shade
+   over the picture; each piece in a box of ice with its name on a dark plate; the chosen one in the minimap frame's gold;
+   the panel in the menu's dark glass and frame. Only borders, colours and straight gradients (ui_render.hpp).
+
+   Colours:  shade #00000030   box #a8c4e8 (fill #a8c4e81c)   chosen #d9b36a (fill #d9b36a26)   panel #16191e to #08090b
+             frame #5a6474 / #22272f   text #dde3ec   dim #8790a0   off #555d6b   key #3e4654   guide #d9b36a */
+
+div {
+	display: block;
+}
+
+body {
+	display: block;
+	font-family: Mincho;
+	font-weight: normal;
+	font-size: 15dp;
+	color: #dde3ec;
+	width: 100%;
+	height: 100%;
+	background-color: #00000030;
+}
+
+/* ---- The HUD area's edge, the grid, the guides: placed by hud_editor.cpp, in pixels -------------------------------- */
+#lines div {
+	position: absolute;
+}
+
+#lines .area {
+	box-sizing: border-box;
+	border: 1px #a8c4e860;
+}
+
+#lines .grid {
+	background-color: #a8c4e826;
+}
+
+#lines .middle {
+	background-color: #a8c4e866;
+}
+
+#lines .guide {
+	background-color: #d9b36ad8;
+}
+
+/* ---- The pieces ------------------------------------------------------------------------------------------------------ */
+#boxes .box {
+	position: absolute;
+	box-sizing: border-box;
+	border: 2px #a8c4e8b0;
+	background-color: #a8c4e81c;
+}
+
+#boxes .box.hover {
+	border-color: #dde3ec;
+	background-color: #a8c4e832;
+}
+
+#boxes .box.chosen {
+	border-color: #d9b36a;
+	background-color: #d9b36a26;
+}
+
+/* the name, centred on the box and free to reach past a small one's sides */
+#boxes name {
+	display: block;
+	position: absolute;
+	left: -80dp;
+	right: -80dp;
+	top: 50%;
+	margin-top: -11dp;
+	text-align: center;
+	white-space: nowrap;
+	font-size: 14dp;
+	line-height: 22dp;
+	color: #dde3ec;
+}
+
+#boxes name t {
+	padding: 2dp 7dp;
+	background-color: #050607c8;
+}
+
+#boxes .chosen name {
+	color: #f0dcae;
+}
+
+/* ---- The panel ------------------------------------------------------------------------------------------------------- */
+#panel {
+	position: absolute;
+	left: 50%;
+	top: 50%;
+	width: 580dp;
+	margin-left: -290dp;
+	margin-top: -150dp;
+	padding: 12dp 18dp 10dp 18dp;
+	border: 1dp #5a6474;
+	decorator: vertical-gradient(#16191ef4 #08090bf4);
+}
+
+#title {
+	text-align: center;
+	font-size: 19dp;
+	letter-spacing: 2dp;
+	color: #a8c4e8;
+	padding-bottom: 8dp;
+	margin-bottom: 8dp;
+	border-bottom: 1dp #22272f;
+}
+
+#piece {
+	text-align: center;
+	height: 48dp;
+}
+
+#piece pick {
+	display: inline-block;
+	width: 400dp;
+	vertical-align: middle;
+	font-size: 19dp;
+	color: #f0dcae;
+}
+
+#piece pick.none {
+	font-size: 16dp;
+	color: #8790a0;
+}
+
+#piece where {
+	display: block;
+	font-size: 13dp;
+	color: #8790a0;
+}
+
+#size {
+	text-align: center;
+	margin: 4dp 0 10dp 0;
+}
+
+#size cap {
+	color: #8790a0;
+	margin-right: 10dp;
+}
+
+#size value {
+	display: inline-block;
+	width: 170dp;
+	text-align: center;
+}
+
+#size value.off {
+	color: #555d6b;
+}
+
+#buttons {
+	text-align: center;
+}
+
+#buttons row {
+	display: block;
+	margin-bottom: 8dp;
+}
+
+act {
+	display: inline-block;
+	padding: 3dp 12dp;
+	margin: 0 4dp;
+	border: 1dp #3e4654;
+	background-color: #1a1e24;
+	color: #dde3ec;
+}
+
+act:hover {
+	border-color: #a8c4e8;
+	background-color: #26303c;
+}
+
+act.off {
+	color: #555d6b;
+	border-color: #2a2f37;
+}
+
+act.lit {
+	color: #0b0d10;
+	border-color: #a8c4e8;
+	background-color: #a8c4e8;
+}
+
+act.main {
+	color: #a8c4e8;
+	border-color: #a8c4e8;
+}
+
+act.arrow {
+	vertical-align: middle;
+	font-size: 19dp;
+	padding: 2dp 11dp;
+}
+
+act.step {
+	font-size: 17dp;
+	padding: 0 11dp;
+}
+
+#help {
+	text-align: center;
+	font-size: 13dp;
+	color: #8790a0;
+	margin: 2dp 0 8dp 0;
+}
+
+/* ---- What the keys do (as the menu's prompts) ------------------------------------------------------------------------ */
+#keys {
+	text-align: center;
+	font-size: 13dp;
+	color: #8790a0;
+	padding-top: 8dp;
+	border-top: 1dp #22272f;
+}
+
+prompt {
+	display: inline-block;
+	white-space: nowrap;
+	margin: 2dp 7dp;
+}
+
+keycap {
+	display: inline-block;
+	vertical-align: middle;
+	margin-right: 3dp;
+	position: relative;
+	top: -3dp;
+}
+
+keycap img {
+	height: 26dp;
+}
+
+pad {
+	display: inline-block;
+	font-size: 34dp;
+	line-height: 14dp;
+	vertical-align: middle;
+	margin-right: 4dp;
+	color: #c8d6ea;
+	position: relative;
+	top: -3dp;
+}
+
+pad.xbox {
+	font-family: pad-xbox;
+}
+
+pad.playstation {
+	font-family: pad-playstation;
+}
+
+pad.nintendo {
+	font-family: pad-nintendo;
+}
