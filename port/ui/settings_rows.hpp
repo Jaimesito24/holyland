@@ -13,6 +13,8 @@
 
 #include "menu_model.hpp"
 
+struct SDL_Window;
+
 namespace ui {
 
 struct Choice {
@@ -42,6 +44,12 @@ struct SettingRow {
     const char *(*note)() = nullptr; // a line under the help, that changes (the cheats' last message); nullptr: none
     int action = -1;                 // binding: its PortAction (port/include/port/controls.h); shown while it is used
     int (*range_max)() = nullptr;    // a number's top, when it is known only in play (the disc's maps); nullptr: range.max
+    // a choice's picture before its words, as a menu file (the Language row's flags: "flag_fr.rgba"); nullptr, or it
+    // gives nullptr for that value: none
+    const char *(*choice_picture)(int value) = nullptr;
+    // a choice that can be chosen now, by its value, beside its own enabled() (the Language row's: its disc is there);
+    // nullptr: by enabled() alone
+    bool (*choice_available)(int value) = nullptr;
 };
 
 struct SettingTab {
@@ -49,9 +57,48 @@ struct SettingTab {
     const char *name; // the tab's title
     std::span<const SettingRow> rows;
     bool (*shown)() = nullptr; // nullptr: always
+    const char *(*title)() = nullptr; // the page's heading when it changes (a mod's page); nullptr: name
+    // Words under the title, in place of the help column, for a page whose rows all share one help (Key Bindings):
+    // the help column goes and the rows take its width (player_ui.cpp: body.no-help); a row whose own help differs
+    // shows it on a line under these. nullptr: the help column, as every other page.
+    const char *intro = nullptr;
 };
 
 std::span<const SettingTab> setting_tabs();
+
+// A language other than the one played was chosen (General's Language), for the next start: the first-start setup
+// restarts the game as it ends
+bool language_restart_due();
+
+// ---- The Mods tab (port/ui/mods_rows.cpp): the list of mods, a mod's page, or a package to install ----------------
+// Its rows made from the mod list, when the menu starts
+void mods_tab_start();
+// The heading: "Mods", the mod's name, "Install Hello 1.0?"
+const char *mods_tab_title();
+// A mod's page or a package shows, not the list (Back goes to the list)
+bool mods_tab_in_page();
+// Back on the tab: to the list from a page (true), else false (the menu closes as on any tab)
+bool mods_tab_back();
+// The menu left the tab: the list again (no refocus)
+void mods_tab_leave();
+// A package file (a .hlmod dropped on the window or chosen): its install page, or the list with why it cannot be
+void mods_tab_offer(const char *path);
+// The menu is closing with changes to mods that wait for the next start, not yet asked about: Restart Holyland? is due
+bool mods_tab_restart_due();
+// The menu closed: Restart Holyland? answered, the list again when it opens
+void mods_tab_closed();
+// Restart Holyland? shows (Restart Now, Later); Later or Back closes the menu, and it is not asked again until the
+// changes are others
+void mods_tab_ask_restart();
+// A link from the mods site (holyland://install/<id>, port/include/port/mod_link.hpp): the mod got from there, its
+// progress shown, then its install page, or why it could not be got
+void mods_tab_offer_link(const char *link);
+// Each picture: a link's mod got or not; true when the view changed
+bool mods_tab_poll();
+// A key on a mod's page was chosen since the last call: true, with its action to show in Key Bindings
+bool mods_tab_take_jump(int *action);
+// The rows changed view since the last call: true, with the shown row to focus (-1: the first that can be used)
+bool mods_tab_take_changed(int *focus_row);
 
 // The row of that label in the tab of that id, headings left out (shown or not), or nullptr: how the first-start
 // setup (setup_pages.hpp) names the rows it uses

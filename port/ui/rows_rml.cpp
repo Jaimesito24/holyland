@@ -10,6 +10,8 @@ extern "C" {
 #include "port/controls.h"
 }
 
+#include "port/own_text.h"
+
 namespace ui {
 
 void rml_escaped(std::string &out, std::string_view text) {
@@ -43,7 +45,8 @@ void slots_rml(std::string &out, const RowSource &rows, const MenuModel &model, 
         out += "<slot data-slot=\"" + std::to_string(slot) + "\" class=\"";
         out += focused && slot == model.slot() ? "chosen " : "";
         out += rows.listening(tab, row, slot) ? "listening " : "";
-        out += text == "-" ? "empty" : "";
+        out += text == "-" ? "empty " : "";
+        out += slot >= BINDING_PAD_SLOT ? "pad" : ""; // (one button's picture: narrower than a key's)
         out += "\">";
         std::optional<PadButton> button;
         bool key = false; // (a key or mouse button: its picture)
@@ -61,6 +64,41 @@ void slots_rml(std::string &out, const RowSource &rows, const MenuModel &model, 
         }
         out += "</slot>";
     }
+}
+
+// An action's bindings as pictures (a key's, a mouse button's, the controller's button in family's), in slot order;
+// false when it has none
+bool bindings_rml(std::string &out, int action, PadFamily family) {
+    bool any = false;
+    for (int slot = 0; slot < BINDING_SLOTS; slot++) {
+        int binding = port_controls_binding(action, slot);
+        if (binding == BINDING_NONE) {
+            continue;
+        }
+        std::optional<PadButton> button = pad_button_of_binding(binding);
+        char label[64] = "";
+        port_controls_binding_label(binding, label, sizeof(label));
+        if (button) {
+            out += pad_glyph_rml(family, *button);
+        } else if (BINDING_KIND(binding) == BINDING_KEY || BINDING_KIND(binding) == BINDING_MOUSE) {
+            out += key_glyph_rml(label);
+        } else {
+            rml_escaped(out, label);
+        }
+        any = true;
+    }
+    return any;
+}
+
+// A choice's picture (SettingRow::choice_picture), when it has one
+void choice_picture_rml(std::string &out, const SettingRow &r, int value) {
+    const char *picture = r.choice_picture != nullptr ? r.choice_picture(value) : nullptr;
+    if (picture == nullptr) {
+        return;
+    }
+    out += "<choicepicture><img src=\"";
+    rml_escaped(out, picture);
+    out += "\"/></choicepicture>";
 }
 
 // A row's value: the arrows either side on the focused row (dim at the ends), a number's bar under it
@@ -97,6 +135,9 @@ void value_rml(std::string &out, const RowSource &rows, int tab, int row, const 
     }
     if (arrows) {
         out += first ? "<arrow class=\"end\">&lt;</arrow>" : "<arrow data-step=\"-1\">&lt;</arrow>";
+    }
+    if (shape.kind == RowKind::choice && shape.current >= 0) {
+        choice_picture_rml(out, r, r.choices[size_t(shape.current)].value);
     }
     rml_escaped(out, text);
     if (arrows) {
@@ -135,9 +176,13 @@ std::string rows_rml(const RowSource &rows, const MenuModel &model, PadFamily fa
         if (shape.kind == RowKind::binding) {
             slots_rml(out, rows, model, tab, row, focused, family);
         } else if (shape.kind == RowKind::action) {
-            // (an action's value: what it did or would do, when it says; else Enter on the focused row)
+            // (an action's value: the bindings of the action it stands for (a mod's key), what it did or would do,
+            // when it says; else Enter on the focused row)
             std::string text = rows.value_text(tab, row);
-            if (!text.empty()) {
+            std::string bound;
+            if (r.action >= 0 && bindings_rml(bound, r.action, family)) {
+                out += "<value class=\"bindings\">" + bound + "</value>";
+            } else if (!text.empty()) {
                 out += "<value>";
                 rml_escaped(out, text);
                 out += "</value>";
@@ -156,6 +201,7 @@ std::string rows_rml(const RowSource &rows, const MenuModel &model, PadFamily fa
                 out += c == shape.current ? "chosen " : "";
                 out += rows.choice_enabled(tab, row, c) ? "" : "dimmed";
                 out += "\">";
+                choice_picture_rml(out, r, r.choices[size_t(c)].value);
                 rml_escaped(out, r.choices[size_t(c)].label);
                 out += "</choice>";
             }
@@ -174,7 +220,8 @@ std::string help_rml(const RowSource &rows, const MenuModel &model) {
     std::string out = "<h2>";
     rml_escaped(out, r.label);
     out += "</h2>";
-    std::string_view help = r.help;
+    // (translated whole before it is cut into paragraphs, which RmlUi would translate one by one)
+    std::string_view help = port_own_text(r.help);
     while (!help.empty()) {
         size_t end = help.find('\n');
         out += "<p>";

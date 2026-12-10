@@ -19,9 +19,10 @@ first start after the rename moves the `darker-reality` data and local folders b
    the one chosen last time (`launcher.json`), else it asks. The player drops the disc on the window, or clicks the
    drop area for the system's own file chooser (SDL's: the desktop's portal on Linux, IFileOpenDialog on Windows;
    where SDL has none, kdialog or zenity as before), or types a path. The disc is checked as the game checks it
-   (`SYSTEM.CNF`, `DATA\KF4.DAT`, read with the game's own readers: an `.iso` or `.chd` image through
-   `port/platform/disc_image.c`, its files through `iso9660.c`) and must boot `SLUS_203.18`, the USA release the
-   decomp is of; a wrong disc says why under the drop area.
+   (`SYSTEM.CNF` and a data archive, read with the game's own readers: an `.iso` or `.chd` image through
+   `port/platform/disc_image.c`, its files through `iso9660.c`) and must boot one of the releases in
+   `port/platform/disc_release.c`: the North American `SLUS_203.18`, the European `SLES_509.20` or the Japanese
+   `SLPS_250.57` (docs/port/DISCS.md); a wrong disc says why under the drop area.
    Options to pick before the first game go after the disc, a page each (`make_..._page` in `setup_pages.h` and a
    line in `Session::setup_pages`); none exist yet. They show until the setup is gone through once
    (`setup_done` in `launcher.json`).
@@ -34,7 +35,7 @@ first start after the rename moves the `darker-reality` data and local folders b
 
 Later starts go straight into the game. `holyland --launcher` (Start menu: "Holyland (disc, rebuild,
 updates)"; the desktop entry's action) shows the launcher instead: Play, Change disc (the setup's disc page),
-Rebuild, Open data folder, "Check for updates".
+Rebuild, Open data folder, "Check for updates", and Update when a newer release is known (Updates, below).
 
 The window (`launcher/window.h`) is RmlUi, the player menu's UI library, drawn on SDL's renderer (no Vulkan: it
 opens even where the game cannot). Its pages are documents in `launcher/res/` (`setup.rml`, `building.rml`,
@@ -48,16 +49,23 @@ fonts. Sizes are in dp, from SDL's display scale, so a 115% screen gets sharp, l
 `KF4_LAUNCHER_SHOT=FILE.bmp` saves the window's picture at its tenth frame (with `KF4_DATA_DIR` at an empty folder:
 the first start), for checking the pages without a screenshot of the desktop. `--build-only` builds with no window and no disc (CI, tests).
 
+A mods site link, `holyland holyland://install/<id>`, is handed to the game's Mods tab: put in `mod-link.txt`, then
+the launcher exits if a game is running, or starts it as usual (docs/port/MODS.md, "Installing from the mods site").
+A release registers the link for the player at each start (`Platform::register_mod_links`).
+
+The game runs with `KF4_LAUNCHER=1`. Its Restart Holyland? (mod changes) exits with `PORT_EXIT_RESTART` (71,
+`port/include/port/exit_codes.h`), and the launcher starts it again with the same disc and options, with no crash page.
+
 ## The files
 
 | Where | What | Written by |
 |---|---|---|
-| data folder (`port/platform/data_dir.c`: `%APPDATA%\holyland`, `~/.local/share/holyland`, `KF4_DATA_DIR`) | `settings.json`, saves | the game |
-| | `launcher.json`: disc, `update_check`, `skipped`, `setup_done` | the launcher's window; the overlay sets `skipped` only, while the launcher's window is closed |
+| data folder (`port/platform/data_dir.c`: `%APPDATA%\holyland`, `~/Library/Application Support/Holyland`, `~/.local/share/holyland`, `KF4_DATA_DIR`) | `settings.json`, saves | the game |
+| | `launcher.json`: disc, `discs` (the discs added: docs/port/DISCS.md, "Several discs"), `update_check`, `skipped`, `setup_done` | the launcher's window; the game sets `skipped`, and `disc` and `discs` (the Language row, Add Disc...), while the launcher's window is closed; the launcher reads `disc` again after each run |
 | | `update.json`: the cached answer (`checked`, `tag`, `url`) | the launcher's update thread only |
 | | `update-request.json`: the release the player chose to update to (`tag`) | the game; the launcher reads and removes it |
 | | `build.log`, `game.log` | the launcher |
-| builds folder (`%LOCALAPPDATA%\holyland\builds`, `$XDG_DATA_HOME/holyland/builds`, `KF4_BUILDS_DIR`; under `KF4_DATA_DIR` when that is set) | `<key>/kf4` and its libraries, and `vk_layers/` (the synchronization2 layer: `docs/port/PC_RENDERER.md`); older keys (and a `<key>/obj/` left over) are removed after a build and at each start, read-only files too; one still open (an antivirus scanning it) waits for the next start | the launcher |
+| builds folder (`%LOCALAPPDATA%\holyland\builds`, `~/Library/Caches/Holyland/builds`, `$XDG_DATA_HOME/holyland/builds`, `KF4_BUILDS_DIR`; under `KF4_DATA_DIR` when that is set) | `<key>/kf4` and its libraries, and `vk_layers/` (the synchronization2 layer: `docs/port/PC_RENDERER.md`); older keys (and a `<key>/obj/` left over) are removed after a build and at each start, read-only files too; one still open (an antivirus scanning it) waits for the next start | the launcher |
 | install folder (read-only but for updates) | the launcher, `content/`; during and after an update `*.partial`, `*.delta`, `*.old`, `update.partial/`, removed at the next start | the installer, the launcher's update |
 
 ## Platforms
@@ -66,8 +74,11 @@ the first start), for checking the pages without a screenshot of the desktop. `-
 (`Toolchain`), the game's file names, starting and stopping processes, the disc chooser, HTTPS. One file per
 system in `launcher/platform/`; `launcher/CMakeLists.txt` compiles exactly one.
 
-- **A new desktop system (macOS)**: `platform/macos.cpp` and a line in `launcher/CMakeLists.txt`; its tools in
-  `packaging/macos/`. Nothing else changes.
+- **macOS** (Apple Silicon): `platform/macos.cpp` and its tools in `packaging/macos/`, as a new desktop system was
+  meant to be added. What it asks of the system beyond Linux's: `build_blocker` (the build's failed page says to
+  install Apple's Command Line Tools, and `xcode-select --install` is started once, or to move an app macOS runs from
+  a read-only copy, App Translocation, into Applications), and the shipped tools' quarantine cleared before their
+  first run (`xattr -dr com.apple.quarantine`: macOS kills a quarantined program it was not asked to open).
 - **iOS, Android**: these cannot run a compiler and CMake as an app. `BuildStrategy` (`launcher/build_strategy.h`)
   is how a playable game is made on a system; the desktop ones use `LocalCMakeBuild` (`build_local.cpp`). A mobile
   system gets a strategy of its own; the rest of the launcher is unchanged. None exists yet.
@@ -92,6 +103,12 @@ Pinned by SHA-256 in `packaging/toolchain.lock`, downloaded once into `out/packa
     nor on every Linux.
 - **Windows** (`packaging/windows/toolchain.sh`): llvm-mingw 20260616 (clang 22, x86_64 only, no debugger or
   sanitizer runtimes), CMake, Ninja, SDL3's MinGW build. The same as `ci.yml`.
+- **macOS** (`packaging/macos/toolchain.sh`): CMake, Ninja, MoltenVK's release (`libMoltenVK.dylib` goes beside the
+  game), SDL3 built for arm64 and macOS 13. No compiler: Apple's clang and SDK come with its Command Line Tools,
+  which may not be redistributed, so the launcher asks the player to install them (a download from Apple, once).
+  The renderers' shaders are made when the release is, on every platform (`content/src/shaders_made/`,
+  `packaging/payload.sh`; macOS's with `PCR_MOLTENVK`), so a player needs neither glslang nor Python. Homebrew is kept out of the player's build
+  (`CMAKE_IGNORE_PREFIX_PATH`).
 
 Change a tool: its line in `toolchain.lock` (`packaging/fetch.sh --print NAME` gives the new SHA-256), then the
 `ID` in that platform's `toolchain.sh`, which makes every player's next start build again.
@@ -106,6 +123,7 @@ that tag alone). Pushing a change to the tools' files to `main` runs the package
 |---|---|---|
 | Linux AppImage | 163 MB | 600 MB (content: 62 MB source, 538 MB tools, of which LLVM is 408 MB) |
 | Windows zip | 126 MB | 520 MB (llvm-mingw 397 MB) |
+| macOS zip (2026-12-02) | 62 MB | 212 MB (tools 98 MB), and the Command Line Tools |
 
 Verdite's are ~40 MB because its compiler (Roslyn) is a library inside .NET. Most of this is the C/C++ compiler.
 The way to shrink it later: one multi-call LLVM build (`LLVM_TOOL_LLVM_DRIVER_BUILD`, clang + lld + llvm-ar in one
@@ -158,6 +176,10 @@ suffixes ignored (Verdite's `UpdateCheck.IsNewer`); a developer's build (no vers
   of its own, so the game keeps drawing while it is open; the answer is taken on the game's next frame. Skip writes `skipped` in `launcher.json`, so that release
   is never offered again; the next one is. Where no pop-up can open, the F1 menu opens on General instead.
 - The F1 menu's General tab: **Update now**, Open download page, Skip this version, while an update is due.
+- The launcher's own pages, for a player whose game cannot start or reach its title: **Update to v0.3.0** on its own
+  row under the buttons of the home page (`holyland --launcher`), "The game stopped" and "The build failed", while
+  `update.json` (or the check running now) names a release newer than this one (`UpdateCheck::newer_tag`). The
+  player's Skip is not applied here: they came looking. Pressing it starts the same update as the game's Update.
 
 **Updating.** Update in the game writes `update-request.json` (`{"tag": "v0.3.0"}`) and quits the game the way
 closing its window does; the launcher, which started the game and waited for it, reads and removes the request and
@@ -211,6 +233,7 @@ How each way of installing is replaced (`Installation` in `launcher/platform.h`,
 | AppImage (`platform/linux.cpp`) | `$APPIMAGE` (set by the AppImage's runtime), its folder writable | `*-x86_64.AppImage` | downloaded to `<AppImage>.partial`, renamed over the AppImage (the running one's mount keeps the old data), the new one started in a session of its own |
 | Windows installer (`platform/windows.cpp`) | `unins000.exe` beside the launcher | `*-win-x64-setup.exe` | the launcher and `SDL3.dll` renamed to `.old` (a running program can be renamed, not overwritten), the installer run with `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /HOLYLANDRELAUNCH`; `installer.iss` starts the new launcher when given that switch |
 | Windows zip | `content/manifest.txt` beside the launcher, the folder writable | `*-win-x64.zip` | unpacked into `update.partial\` with Windows' own `tar.exe` (Windows 10 1803 and later), each of its files and folders put in place after the old one is renamed to `.old`; rolled back if one fails |
+| macOS app (`platform/macos.cpp`) | the launcher inside `<name>.app/Contents/MacOS`, not translocated, the app's folder writable | `*-macos-arm64.zip` | downloaded to `<app>.update.zip`, unpacked with `ditto` into `<app>.update`, the app renamed to `<app>.old` and the new one put in its place (rolled back if that fails), the new launcher started in a session of its own; no deltas yet. `packaging/macos/update_test.sh OLD_ZIP NEW_ZIP` runs one (0.0.1 to 0.0.2 passed on 2026-12-02) |
 
 The next start removes what an update left (`remove_leftovers`: `.old` files, a half download). A developer's build,
 an AppImage in a folder it cannot write, or an extracted AppImage cannot update itself: Update then ends on the failed
@@ -248,19 +271,24 @@ only previews, and a pushed `v` tag starts nothing).
    would, makes and checks the deltas from the last three releases, signs `SHA256SUMS`, pushes the tag and opens a
    **draft** release. `--no-upload` stops before pushing; the files are in `out/release-X.Y.Z/dist`. Publishing the
    draft is what players' launchers see.
-3. Not done locally: a player's build from the Windows packages and the installer's update over the last release
+3. The macOS zip needs a Mac: `release_local.sh` starts `release.yml` with `-f version=X.Y.Z` as its builds begin
+   (that run makes the macOS job alone, and builds the game from the zip as a player would), waits for it and puts the
+   zip with the rest before signing. `MACOS_ZIP=<zip>` uses one made on a Mac instead (`packaging/macos/build-macos.sh`
+   at HEAD with `HOLYLAND_VERSION=X.Y.Z`). With `--no-upload` and no `MACOS_ZIP` there is none.
+4. Not done locally: a player's build from the Windows packages and the installer's update over the last release
    (`packaging/windows/update_test.sh`), which need Windows. A preview (`tools/prerelease.sh`) of the same commit
    still runs both on GitHub's Windows runner.
 
 By hand: `packaging/linux/build-appimage.sh [SDL3_PREFIX]` (on Ubuntu 22.04, or with an SDL3 built there, e.g. in
 `podman run ubuntu:22.04`), `packaging/windows/build-windows.sh` (Git Bash; or on Linux with `LLVM_MINGW` set to
-llvm-mingw's Linux build, which cross-compiles the launcher and makes no installer).
+llvm-mingw's Linux build, which cross-compiles the launcher and makes no installer), `packaging/macos/build-macos.sh`
+(a Mac with the Command Line Tools and `brew install glslang`).
 
 ## Previews
 
 A build for testers, as Verdite3's: `tools/prerelease.sh` on a pushed branch publishes its HEAD as the rolling
 `preview` prerelease, replacing the last one (one preview at a time, links that never change). Each package (the
-AppImage, the Windows zip, the installer) is in a zip locked with the `PREVIEW_PASSWORD` repository secret
+AppImage, the Windows zip, the installer, the macOS zip) is in a zip locked with the `PREVIEW_PASSWORD` repository secret
 (AES-256); the release notes say to ask on the Verdite Project Discord for it.
 
 - It asks by pushing the tag `preview-<commit>`, which starts `release.yml` from that commit on any branch, and the
@@ -278,8 +306,14 @@ releases, by `recomplauncher.json` (its guide: that repository's `docs/DEVELOPER
 the repository; `build-appimage.sh` puts it at the AppImage's root and `build-windows.sh` beside `holyland.exe`
 (and `payload.sh` leaves it out of `content/src`, so editing it never changes the build key).
 
-- The player's disc: `check.ids` (the disc's serial; a `.chd` is taken because the label names it) and the Redump
-  dump of the USA disc for the verified badge (Redump disc 27994: 3464921088 bytes, CRC-32 `879215a7`).
+- The player's disc: `check.ids` (the three releases' serials; a `.chd` is taken because the label names it) and the
+  dumps for the verified badge: the USA disc's Redump dump (Redump disc 27994: 3464921088 bytes, CRC-32 `879215a7`),
+  and the European (4294508544 bytes, `6ade8fcd`) and Japanese (3502997504 bytes, `87edf9db`) dumps as the
+  Redump-named copies have them (checked against the owner's discs and other lists, not against redump.org itself).
+  RecompLauncher hashes the picked file as it is, so only a plain `.iso` can get the badge: a `.chd` is hashed
+  compressed and a folder isn't hashed at all (both still play). It reads the serial only from an `.iso`, so a
+  `.chd` or folder is never refused for being another game. Don't add `check.iso9660`: RecompLauncher can't read
+  a `.chd`, so it would refuse every one.
 - Its setup step runs `holyland --prepare`: `--build-only` with `progress 0.40 TEXT` lines on stdout.
 - Play runs `holyland --disc <the disc>`. RecompLauncher gives its folder for the game (`{data}`, `<install>/recompdata`)
   as `RECOMPLAUNCHER_DATA`, and the data folder rule (`port/include/port/data_dir.h`) takes it: settings, saves, quick
@@ -298,7 +332,10 @@ the repository; `build-appimage.sh` puts it at the AppImage's root and `build-wi
 
 ## Not done
 
-- macOS, iOS, Android (see Platforms).
+- iOS, Android (see Platforms).
+- On macOS: the mods site's install links (`holyland://` comes to a Mac app as an Apple Event, which the launcher does
+  not take yet), deltas (the whole zip is downloaded), Intel Macs, a Developer ID signature and notarizing (the app is
+  signed ad hoc: the first open is allowed in System Settings > Privacy & Security).
 - A real Windows play test of an installed release: the Windows launcher and its tests were built and run here
   only through cross-compiling and Wine; the release workflow's Windows job is the first native run.
 - An icon: the AppImage carries a transparent square.

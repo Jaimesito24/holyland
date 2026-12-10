@@ -417,12 +417,14 @@ public:
         }
     }
 
-    void upload(const TransferRegisters &t, std::span<const uint8_t> bytes) {
+    // block: the known block the bytes are (known_uploads.h), or no_block
+    static constexpr uint32_t no_block = 0;
+    void upload(const TransferRegisters &t, std::span<const uint8_t> bytes, uint32_t block = no_block) {
         surface_writes_++; // (same_as_last_clear)
         ZoneScope zone(canvas_upload_zone);
         flush_batch();
         TransferRegs regs = {t.bitbltbuf, t.trxpos, t.trxreg};
-        bool taken = store_.upload(regs, bytes);
+        bool taken = block == no_block ? store_.upload(regs, bytes) : store_.upload_known(regs, bytes, block);
         write_upload_into_surfaces(t, bytes);
         uint64_t chunk = taken ? store_.last_chunk() : 0;
         std::shared_ptr<const std::vector<uint8_t>> kept_bytes;
@@ -2920,6 +2922,11 @@ private:
                             v.kicks[i] = v.kicks[i] - native_kick_base + t.kicks;
                         }
                     }
+                    for (int j = 0; j < 2; j++) {
+                        if (v.other_kick[j] != no_kick && v.other_kick[j] >= native_kick_base) {
+                            v.other_kick[j] = v.other_kick[j] - native_kick_base + t.kicks;
+                        }
+                    }
                 }
             }
         }
@@ -3175,6 +3182,20 @@ private:
             if (!std::isfinite(lo) || !std::isfinite(hi)) {
                 return;
             }
+            // (on an axis that REPEATs, the GS reads the coordinates wrapped: a primitive whose texels lie a whole
+            // number of the texture's sizes off it, as the main menu's ailment icon at V 97-129 of 64 rows, moved by
+            // them onto it, the same texels read. Clamped where it was, its rect was the last row alone, and the
+            // cubic read that row down the whole icon)
+            float periods = std::floor((lo + hi) * 0.5f / size[a]);
+            if (bits(batch_.state.clamp, a * 2, 2) == 0 && periods != 0.0f && std::fabs(periods) < 65536.0f) {
+                float by = periods * size[a];
+                for (size_t k = 0; k < count; k++) {
+                    float &c = a ? v[k].t : v[k].s;
+                    c -= fst ? by : periods * v[k].q;
+                }
+                lo -= by;
+                hi -= by;
+            }
             // (the GS's texel coordinates have 4 bits of fraction: within a sixteenth of a whole number, on it)
             float first = std::clamp(std::floor(lo + 1.0f / 32.0f), 0.0f, size[a] - 1.0f);
             float last = std::clamp(std::ceil(hi - 1.0f / 32.0f) - 1.0f, first, size[a] - 1.0f);
@@ -3294,8 +3315,8 @@ private:
         if (bits(batch_.state.prim, 4, 1)) {
             Vertex pair[2] = {va, vb};
             texel_rect(pair, 2, fst);
-            memcpy(va.rect, pair[0].rect, sizeof(va.rect));
-            memcpy(vb.rect, pair[1].rect, sizeof(vb.rect));
+            va = pair[0]; // (its rect, and its coordinates moved onto the texture where they repeat)
+            vb = pair[1];
         }
         Vertex c = va, d = va;
         c.x = vb.x;
@@ -5452,7 +5473,6 @@ private:
                f.enabled_features.shaderStorageImageWriteWithoutFormat != VK_FALSE;
     }
     const bool exact_z_ = device_.get_device_features().enabled_features.depthClamp &&
-                          device_.get_device_features().enabled_features.shaderInt64 &&
                           !(getenv("KF4_PC_EXACT_Z") && strcmp(getenv("KF4_PC_EXACT_Z"), "0") == 0) &&
                           depth_asked() != DepthAsked::gpu && depth_asked() != DepthAsked::layers &&
                           depth_asked() != DepthAsked::unorm;
@@ -5864,6 +5884,9 @@ void Canvas::texture_written(uint64_t tex0, uint64_t texclut) {
 }
 void Canvas::upload(const TransferRegisters &transfer, std::span<const uint8_t> bytes) {
     impl_->upload(transfer, bytes);
+}
+void Canvas::upload_known(const TransferRegisters &transfer, std::span<const uint8_t> bytes, uint32_t block) {
+    impl_->upload(transfer, bytes, block);
 }
 void Canvas::local_copy(const TransferRegisters &transfer) {
     impl_->local_copy(transfer);

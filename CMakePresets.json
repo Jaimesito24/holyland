@@ -51,15 +51,21 @@
       "name": "linux-clang-release",
       "displayName": "Linux, clang, release (LTO, no frame pointers)",
       "inherits": [ "release", "linux-clang" ]
+    },
+    {
+      "name": "macos-clang-release",
+      "displayName": "macOS (Apple Silicon), clang, release (LTO, no frame pointers)",
+      "inherits": [ "release", "macos-clang" ]
     }
   ],
   "buildPresets": [
     { "name": "windows-clang", "configurePreset": "windows-clang" },
     { "name": "linux-gcc", "configurePreset": "linux-gcc" },
     { "name": "linux-clang", "configurePreset": "linux-clang" },
-    { "name": "macos-clang", "configurePreset": "macos-clang" },
     { "name": "windows-clang-release", "configurePreset": "windows-clang-release" },
     { "name": "linux-gcc-release", "configurePreset": "linux-gcc-release" },
-    { "name": "linux-clang-release", "configurePreset": "linux-clang-release" }
+    { "name": "linux-clang-release", "configurePreset": "linux-clang-release" },
+    { "name": "macos-clang", "configurePreset": "macos-clang" },
+    { "name": "macos-clang-release", "configurePreset": "macos-clang-release" }
   ]
 }

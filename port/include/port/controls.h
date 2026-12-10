@@ -129,11 +129,13 @@ typedef enum {
                                 spare button (a DualSense's mute key) */
     ACTION_FLY_UP,           /* flying: rise and sink */
     ACTION_FLY_DOWN,
+    ACTION_MOD_FIRST,        /* the mods' keys (mod.json's "keys"): given out at start (port_controls_mod_action) */
+    ACTION_MOD_LAST = ACTION_MOD_FIRST + 15,
     ACTION_COUNT
 } PortAction;
 
-/* Each action has three slots: two keys or mouse buttons, and a controller button */
-#define BINDING_SLOTS 3
+/* Each action has four slots: two keys or mouse buttons, and two controller buttons */
+#define BINDING_SLOTS 4
 #define BINDING_PAD_SLOT 2
 
 /* A binding is a kind and SDL's code for the input */
@@ -142,6 +144,8 @@ typedef enum {
 #define BINDING_MOUSE 0x20000   /* | SDL's mouse button: 1 left, 2 middle, 3 right, 4 and 5 the side ones */
 #define BINDING_PAD 0x30000     /* | SDL_GamepadButton */
 #define BINDING_TRIGGER 0x40000 /* | SDL_GamepadAxis: the two triggers */
+#define BINDING_JOY 0x50000     /* | a joystick button SDL's mapping does not give a gamepad button: a paddle, an
+                                   extra button of a controller the mapping does not name */
 #define BINDING_KIND(b) ((b) & 0x7FFF0000)
 #define BINDING_CODE(b) ((b) & 0xFFFF)
 
@@ -149,10 +153,19 @@ const char *port_controls_action_label(int action); /* "Cross", "Left stick up",
 const char *port_controls_action_id(int action);    /* "cross", "left_stick_up": settings.json's names */
 int port_controls_action_used(int action); /* the action means something (its mod is on) */
 /* An action's binding slots: all of them, or for Run (keys and mouse buttons only: a controller has no Run) those
-   before the controller's */
+   before the controller's. The two from BINDING_PAD_SLOT take a controller's buttons, triggers and extra buttons;
+   the two before them take keys and mouse buttons, so one action can sit on two keys and two buttons at once. */
 static inline int port_controls_action_slots(int action) {
     return action == ACTION_RUN ? BINDING_PAD_SLOT : BINDING_SLOTS;
 }
+/* A mod's key: the action `action` (ACTION_MOD_FIRST ...) named id ("mod.kf4-journal.open"), labelled, bound by
+   default to `binding` (port_controls_binding_parse's form, "key:B"; NULL none) */
+void port_controls_mod_action(int action, const char *id, const char *label, const char *binding);
+/* whether a mod's key is in use (its mod is applied): its row shown on Key Bindings */
+void port_controls_mod_action_used(int action, int used);
+/* a mod's key: presses since the last call, and whether held now */
+int port_controls_mod_presses(int action);
+int port_controls_mod_held(int action);
 int port_controls_binding(int action, int slot);
 void port_controls_bind(int action, int slot, int binding);
 int port_controls_is_default(int action);
@@ -160,6 +173,20 @@ void port_controls_reset(void); /* the defaults, mouse included */
 /* For people ("Space", "Mouse left", "Pad A") and for settings.json ("key:Space", "mouse:left",
    "pad:a", "trigger:lefttrigger"); 0 when the text is no binding. */
 void port_controls_binding_label(int binding, char *out, size_t size);
+/* The controller button an action is bound to (its controller slot), as the menus' hints show it: a face button
+   (SDL's south: cross, A), a shoulder, a trigger, or PORT_PAD_OTHER (unbound, the d-pad, a stick's press) */
+typedef enum {
+    PORT_PAD_SOUTH,
+    PORT_PAD_EAST,
+    PORT_PAD_WEST,
+    PORT_PAD_NORTH,
+    PORT_PAD_LEFT_SHOULDER,
+    PORT_PAD_RIGHT_SHOULDER,
+    PORT_PAD_LEFT_TRIGGER,
+    PORT_PAD_RIGHT_TRIGGER,
+    PORT_PAD_OTHER
+} PortPadButton;
+PortPadButton port_controls_pad_button(int action);
 void port_controls_binding_text(int binding, char *out, size_t size);
 int port_controls_binding_parse(const char *text, int *binding);
 
@@ -175,6 +202,17 @@ void port_controls_set_mouse(double sensitivity, int invert_y);
    it is read. Off by default. */
 int port_controls_mouse_lead(void);
 void port_controls_set_mouse_lead(int on);
+/* The controller's layout in play, a ControllerLayout (port/include/port/controller_layouts.h): Original by default.
+   Setting it changes nothing else (the player menu turns twin-stick on with a modern one). */
+int port_controls_layout(void);
+void port_controls_set_layout(int layout);
+/* How far a trigger bound as a button (LT, RT) is pulled before it presses, in percent of its travel: 50 by
+   default, as before 2026-12 */
+#define PORT_TRIGGER_PRESS_MIN 5
+#define PORT_TRIGGER_PRESS_MAX 95
+#define PORT_TRIGGER_PRESS_DEFAULT 50
+int port_controls_trigger_press(void);
+void port_controls_set_trigger_press(int percent);
 
 /* Rebinding: the next key, mouse button or controller button pressed goes into the slot. F1 or five
    seconds cancel, Delete clears it. */

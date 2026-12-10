@@ -41,6 +41,8 @@ int data_dir_resolve_builds(DataDirSystem system, DataDirEnv env, char *out, siz
    - Until 2026-11-21 Linux's data folder was XDG's config folder (~/.config/holyland, or darker-reality): its
      files move into the data folder one by one, a file of the same name already there never replaced (that one
      stays behind, and the old folder with it).
+   - Until 2026-12-03 macOS used Linux's folder (~/.local/share/holyland, or $XDG_DATA_HOME/holyland): its builds
+     folder moves to the builds' place and its other files into the data folder, in the same way.
    Returns how many folders moved, wholly or in part. */
 int data_dir_move_old_folders(DataDirSystem system, DataDirEnv env);
 

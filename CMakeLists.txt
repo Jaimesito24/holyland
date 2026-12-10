@@ -61,6 +61,13 @@ endif()
 if(WIN32)
     list(APPEND KF4_GAME_FLAGS -mno-ms-bitfields)
 endif()
+# arm64 (macOS): ARM's division never traps. INT_MIN / -1 gives INT_MIN and remainder 0, as the EE's DIV does (what
+# port/platform/int_divide.c's handler makes of x86's trap), but a division by zero gives 0, where ee-gcc's check before
+# every division stops the PS2 (break 7) and x86 traps. The compiler puts that check before each of the game's divisions
+# here, as a trap that int_divide.c reports the same way.
+if(APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64")
+    list(APPEND KF4_GAME_FLAGS -fsanitize=integer-divide-by-zero -fsanitize-trap=integer-divide-by-zero)
+endif()
 # The game's threads run with denormals flushed (MXCSR's FTZ and DAZ, as the EE's FPU: port/platform/
 # fiber.c), which the compiler is told, or it may turn a test of a float's bits into a comparison with
 # 0.0 that a denormal then passes (clang does in newlib's sqrtf). Only the code that runs there.
@@ -111,9 +118,9 @@ endif()
 
 # ---- Player builds ----------------------------------------------------------------------------------
 # KF4_PLAYER_BUILD: the build players get (the *-release presets and the launcher's build, launcher/build_local.cpp):
-# choices still being tried are fixed for them (port/include/port/scene_depth.h: the GPU's depth, the player
-# menu's other levels dimmed). Off in the developers' builds, which keep every choice.
-option(KF4_PLAYER_BUILD "The build players get: choices still being tried fixed (the depth)" OFF)
+# choices still being tried are fixed for them (port/include/port/platform.h: the draw distance, the player
+# menu's other distances dimmed). Off in the developers' builds, which keep every choice.
+option(KF4_PLAYER_BUILD "The build players get: choices still being tried fixed (the draw distance)" OFF)
 if(KF4_PLAYER_BUILD)
     add_compile_definitions(KF4_PLAYER_BUILD)
 endif()
@@ -196,10 +203,18 @@ add_library(kf4_port STATIC
     port/platform/adaptive_sync.c
     port/platform/field_frames.c
     port/platform/video.c
+    port/platform/screen_shader.c
     port/platform/refresh_clock.c
     port/platform/mouse_lead.c
     port/platform/screen_vblank.c
     port/platform/disc.c
+    port/platform/disc_release.c
+    port/platform/disc_fixes.c
+    port/platform/own_text.cpp port/platform/own_glyphs.cpp port/platform/own_text_played.cpp
+    port/platform/mods.c
+    port/platform/mod_api.c
+    port/platform/mod_hooks.c
+    port/platform/signs.c
     port/platform/disc_image.c
     port/platform/iso9660.c
     port/platform/ipu.c
@@ -217,11 +232,14 @@ add_library(kf4_port STATIC
     port/sdk/mpeg2.c
     port/sdk/libpad.c
     port/sdk/controls.c
+    port/sdk/controller_layouts.c
     port/sdk/twin_stick.c
     port/sdk/walk_keys.c
     port/sdk/libsdr.c
     port/platform/savestate.c
     port/platform/quick_info.c
+    port/platform/quick_history.c
+    port/platform/quick_history_rules.c
     port/platform/quicksave.c
     port/platform/teleport.c
     port/platform/cheats.c
@@ -252,11 +270,44 @@ add_library(kf4_port STATIC
     port/audio/modmidi.c
     port/audio/modhsyn.c
     port/audio/sdrdrv.c)
-target_include_directories(kf4_port PUBLIC port/include)
+target_include_directories(kf4_port PUBLIC port/include modding/include)
 target_include_directories(kf4_port PRIVATE third_party/cjson)
 include(cmake/libchdr.cmake) # CHD disc images (port/platform/disc_image.c)
 kf4_add_libchdr(${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(kf4_port PRIVATE kf4_chdr)
+set_target_properties(kf4_port PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON) # (Apple clang defaults to an older standard)
+# mod packages (.hlmod) and the mods folder's waiting changes (port/include/port/mods_install.h): C++17, the launcher
+# may build it too
+enable_language(CXX)
+add_library(kf4_mods_install STATIC port/platform/mods_install.cpp)
+target_include_directories(kf4_mods_install PRIVATE port/include modding/include third_party/cjson third_party/libchdr)
+target_link_libraries(kf4_mods_install PRIVATE kf4_chdr)
+set_target_properties(kf4_mods_install PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+if(NOT MSVC)
+    target_compile_options(kf4_mods_install PRIVATE -Wall -Wextra -Wshadow)
+endif()
+target_link_libraries(kf4_port PRIVATE kf4_mods_install)
+# a mod from the mods site (port/include/port/mod_link.hpp): its listing's signature, its download over HTTPS
+# (port/include/port/https.hpp) and its checksum; and the link handed over by the launcher, which builds these files
+# too (mod_link_request.hpp, https.hpp, sha256.hpp). C++17.
+if(WIN32)
+    set(KF4_HTTPS port/platform/https_windows.cpp)
+else()
+    set(KF4_HTTPS port/platform/https_linux.cpp)
+endif()
+add_library(kf4_mod_link STATIC port/platform/mod_link.cpp port/platform/mod_link_request.cpp port/platform/sha256.cpp
+            ${KF4_HTTPS} third_party/monocypher/monocypher.c third_party/monocypher/monocypher-ed25519.c)
+target_include_directories(kf4_mod_link PUBLIC port/include PRIVATE third_party/cjson third_party/monocypher)
+target_link_libraries(kf4_mod_link PRIVATE kf4_mods_install)
+if(WIN32)
+    target_link_libraries(kf4_mod_link PRIVATE winhttp)
+else()
+    target_link_libraries(kf4_mod_link PRIVATE ${CMAKE_DL_LIBS})
+endif()
+set_target_properties(kf4_mod_link PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+if(NOT MSVC)
+    target_compile_options(kf4_mod_link PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra -Wshadow>)
+endif()
 # the plain GS types the PC renderer and the port share (port/gs/shared/gsn.h, gs_api.h includes it)
 target_include_directories(kf4_port PRIVATE port/gs/shared)
 # native draw's renderer core (port/include/port/render.h): the game's side hands it draws, the PC renderer
@@ -324,16 +375,22 @@ if(NOT WIN32)
 endif()
 find_package(Threads REQUIRED)
 target_link_libraries(kf4_port PUBLIC Threads::Threads)
+# macOS: the Vulkan library Granite and SDL load (MoltenVK: port/platform/vulkan_library_macos.c, docs/port/MACOS.md)
+if(APPLE)
+    target_sources(kf4_port PRIVATE port/platform/vulkan_library_macos.c)
+endif()
 if(WIN32)
     target_link_libraries(kf4_port PUBLIC winmm pdh powrprof) # (pdh, powrprof: host_load.c)
 else()
     target_link_libraries(kf4_port PUBLIC m)
 endif()
 # The screen's vblanks for the refresh clock (port/platform/screen_vblank.c): the desktop compositor's on
-# Windows, the kernel's (libdrm, where it is) on Linux
+# Windows, the kernel's (libdrm, where it is) on Linux, a CoreVideo display link's on macOS
 if(WIN32)
     target_link_libraries(kf4_port PRIVATE dwmapi)
-elseif(NOT APPLE)
+elseif(APPLE)
+    target_link_libraries(kf4_port PRIVATE "-framework CoreVideo" "-framework ApplicationServices")
+else()
     find_package(PkgConfig QUIET)
     if(PkgConfig_FOUND)
         pkg_check_modules(LIBDRM QUIET IMPORTED_TARGET libdrm)
@@ -465,6 +522,40 @@ if(KF4_USE_PARALLEL_GS AND EXISTS ${CMAKE_SOURCE_DIR}/third_party/parallel-gs/Gr
     file(GLOB KF4_SCENE_SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/port/gs/scene/*.cpp)
     add_library(kf4_scene STATIC ${KF4_SCENE_SOURCES})
     target_include_directories(kf4_scene PRIVATE port/include PUBLIC port/gs/scene)
+    # The renderers' SPIR-V (pcr_shaders.h, scn_shaders.h) is not committed: tools/build_shaders.py makes it into the
+    # build folder, which needs Python and glslangValidator. A release's source has the two made already, in
+    # shaders_made/ (packaging/payload.sh), so that a player's computer needs neither. macOS's are made with
+    # PCR_MOLTENVK (port/gs/pc/shaders/pcr_prim.h: around a bug in MoltenVK's SPIR-V to Metal).
+    if(EXISTS ${CMAKE_SOURCE_DIR}/shaders_made/pcr_shaders.h AND EXISTS ${CMAKE_SOURCE_DIR}/shaders_made/scn_shaders.h)
+        set(KF4_SHADERS_DIR ${CMAKE_SOURCE_DIR}/shaders_made)
+    else()
+        find_program(KF4_GLSLANG NAMES glslangValidator glslang)
+        if(NOT KF4_GLSLANG)
+            message(FATAL_ERROR "the renderers' shaders are made by the build: install glslangValidator (Fedora and "
+                                "Homebrew: glslang; Ubuntu: glslang-tools) or pass -DKF4_GLSLANG=PATH")
+        endif()
+        find_package(Python3 REQUIRED COMPONENTS Interpreter)
+        set(KF4_SHADERS_DIR ${CMAKE_BINARY_DIR}/shaders)
+        set(KF4_SHADER_DEFINES "")
+        if(APPLE)
+            set(KF4_SHADER_DEFINES --define PCR_MOLTENVK)
+        endif()
+        file(GLOB KF4_SHADER_SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/port/gs/pc/shaders/*
+             ${CMAKE_SOURCE_DIR}/port/gs/scene/shaders/* ${CMAKE_SOURCE_DIR}/port/render/shaders/*
+             ${CMAKE_SOURCE_DIR}/third_party/smaa/*)
+        add_custom_command(OUTPUT ${KF4_SHADERS_DIR}/pcr_shaders.h ${KF4_SHADERS_DIR}/scn_shaders.h
+            COMMAND ${CMAKE_COMMAND} -E make_directory ${KF4_SHADERS_DIR}
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/build_shaders.py --glslang ${KF4_GLSLANG}
+                    ${KF4_SHADER_DEFINES} --pc-out ${KF4_SHADERS_DIR}/pcr_shaders.h
+                    --scene-out ${KF4_SHADERS_DIR}/scn_shaders.h
+            DEPENDS ${KF4_SHADER_SOURCES} ${CMAKE_SOURCE_DIR}/tools/build_shaders.py
+            COMMENT "The renderers' shaders" VERBATIM)
+        add_custom_target(kf4_shaders DEPENDS ${KF4_SHADERS_DIR}/pcr_shaders.h ${KF4_SHADERS_DIR}/scn_shaders.h)
+        add_dependencies(kf4_pc kf4_shaders)
+        add_dependencies(kf4_scene kf4_shaders)
+    endif()
+    target_include_directories(kf4_pc PRIVATE ${KF4_SHADERS_DIR})
+    target_include_directories(kf4_scene PRIVATE ${KF4_SHADERS_DIR})
     target_link_libraries(kf4_scene PRIVATE parallel-gs kf4_pc kf4_pc_gif kf4_pc_textures kf4_profile)
     target_compile_options(kf4_scene PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
     set_target_properties(kf4_scene PROPERTIES CXX_STANDARD 20)
@@ -475,14 +566,14 @@ if(KF4_USE_PARALLEL_GS AND EXISTS ${CMAKE_SOURCE_DIR}/third_party/parallel-gs/Gr
         target_sources(imgui PRIVATE third_party/imgui/backends/imgui_impl_vulkan.cpp)
         target_compile_definitions(imgui PUBLIC IMGUI_IMPL_VULKAN_NO_PROTOTYPES)
         target_link_libraries(imgui PUBLIC Vulkan::Headers)
-        target_sources(kf4_port PRIVATE port/platform/present_vk.cpp)
+        target_sources(kf4_port PRIVATE port/platform/present_vk.cpp port/platform/present_vk_screen.cpp)
         target_compile_definitions(kf4_port PRIVATE KF4_HAVE_VULKAN_PRESENTER)
         # The player menu (port/ui/, port/include/port/player_ui.h): RmlUi, drawn by the Vulkan presenter
         # (port/platform/present_vk_ui.cpp); its files (port/ui/res/) carried in the game as arrays
         include(cmake/rmlui.cmake)
         set(KF4_UI_RES ${CMAKE_SOURCE_DIR}/port/ui/res)
         file(GLOB_RECURSE KF4_UI_FILES CONFIGURE_DEPENDS RELATIVE ${KF4_UI_RES}
-             ${KF4_UI_RES}/*.rml ${KF4_UI_RES}/*.rcss ${KF4_UI_RES}/*.ttf ${KF4_UI_RES}/*.alpha)
+             ${KF4_UI_RES}/*.rml ${KF4_UI_RES}/*.rcss ${KF4_UI_RES}/*.ttf ${KF4_UI_RES}/*.alpha ${KF4_UI_RES}/*.rgba)
         list(SORT KF4_UI_FILES)
         list(TRANSFORM KF4_UI_FILES PREPEND ${KF4_UI_RES}/ OUTPUT_VARIABLE KF4_UI_FILE_PATHS)
         add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/ui_assets.cpp
@@ -490,7 +581,7 @@ if(KF4_USE_PARALLEL_GS AND EXISTS ${CMAKE_SOURCE_DIR}/third_party/parallel-gs/Gr
                     -DOUT=${CMAKE_BINARY_DIR}/ui_assets.cpp -P ${CMAKE_SOURCE_DIR}/cmake/ui_assets.cmake
             DEPENDS ${KF4_UI_FILE_PATHS} ${CMAKE_SOURCE_DIR}/cmake/ui_assets.cmake
             COMMENT "The player menu's files" VERBATIM)
-        add_library(kf4_player_ui STATIC port/ui/player_ui.cpp port/ui/menu_model.cpp port/ui/settings_rows.cpp
+        add_library(kf4_player_ui STATIC port/ui/player_ui.cpp port/ui/menu_model.cpp port/ui/settings_rows.cpp port/ui/mods_rows.cpp port/ui/disc_choice.cpp port/platform/disc_check.cpp port/platform/disc_list.cpp
                     port/ui/setting_row.cpp port/ui/rows_rml.cpp port/ui/setup_pages.cpp port/ui/setup_model.cpp
                     port/ui/setup_view.cpp port/ui/ui_render.cpp port/ui/ui_ties.cpp port/ui/game_menu_art.cpp
                     port/ui/pad_glyphs.cpp port/ui/key_glyphs.cpp port/ui/emulator_saves.cpp
@@ -499,15 +590,17 @@ if(KF4_USE_PARALLEL_GS AND EXISTS ${CMAKE_SOURCE_DIR}/third_party/parallel-gs/Gr
                     # the profiler (Shift+P, port/ui/profiler_overlay.hpp)
                     port/ui/profiler_overlay.cpp port/ui/profiler_charts.cpp port/ui/frame_snapshot.cpp
                     port/ui/run_snapshot.cpp
+                    # the Mods tab's Restart Holyland? (port/include/port/game_restart.h)
+                    port/platform/game_restart.c
                     ${CMAKE_BINARY_DIR}/ui_assets.cpp
                     # the menu's Report an Issue (port/include/port/problem_report.h)
                     port/report/problem_report.cpp port/report/system_facts.cpp port/report/pc_facts.cpp
                     port/report/report_bundle.cpp port/report/report_text.cpp port/report/zip_archive.cpp)
-        target_include_directories(kf4_player_ui PRIVATE port/include port/ui port/report ${CMAKE_BINARY_DIR}
+        target_include_directories(kf4_player_ui PRIVATE port/include port/ui port/report modding/include ${CMAKE_BINARY_DIR}
                                    ${CMAKE_SOURCE_DIR}/third_party/libchdr ${CMAKE_SOURCE_DIR}/third_party/cjson)
         target_compile_definitions(kf4_player_ui PRIVATE KF4_HAVE_PLAYER_UI KF4_HAVE_SDL KF4_HAVE_VULKAN_PRESENTER)
         target_link_libraries(kf4_player_ui PRIVATE kf4_rmlui SDL3::SDL3 kf4_key_pictures kf4_chdr kf4_zone_record
-                              kf4_sampler)
+                              kf4_sampler kf4_mod_link)
         add_dependencies(kf4_player_ui kf4_build_rev) # (build_rev.h: the report's build line)
         target_compile_options(kf4_player_ui PRIVATE -Wall -Wextra -Wshadow)
         set_target_properties(kf4_player_ui PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
@@ -600,6 +693,18 @@ if(APPLE)
         endif()
     endforeach()
 endif()
+# mods: every game function made exported, so a mod can hook it by name, and the game's interface for them as one ID
+# (cmake/mod_hookable.cmake, docs/port/MODDING.md "Hooks" and "Stability")
+include(cmake/mod_hookable.cmake)
+kf4_mods_unstatic(${KF4_STAGE}/src/game)
+kf4_mods_game_interface(${KF4_STAGE}/src/game ${CMAKE_SOURCE_DIR}/cmake/rmlui.cmake KF4_GAME_INTERFACE)
+file(STRINGS ${CMAKE_SOURCE_DIR}/modding/game_interface.txt KF4_GAME_INTERFACE_ACCEPTED REGEX "^[0-9a-f]+$")
+if(NOT KF4_GAME_INTERFACE STREQUAL KF4_GAME_INTERFACE_ACCEPTED)
+    message(WARNING "The game's interface for mods is ${KF4_GAME_INTERFACE}, not ${KF4_GAME_INTERFACE_ACCEPTED} "
+        "(modding/game_interface.txt): see the mods_game_interface test")
+endif()
+set_property(SOURCE port/platform/mod_api.c APPEND PROPERTY COMPILE_DEFINITIONS
+    "KF4_GAME_INTERFACE=\"${KF4_GAME_INTERFACE}\"")
 
 # sync the staging copy into decomp_src/. COPY_FILE leaves a file alone when it is already the same,
 # so its timestamp, and the object built from it, survive. (The .git is at the staging root, not under src.)
@@ -672,15 +777,56 @@ if(TARGET imgui)
 endif()
 # the hands mod (port/include/port/hands.h)
 target_sources(game_data PRIVATE game/hands.c game/hands_cross.c game/hands_put.c)
+# the Recollection page scrolling a long text (game/recollection_scroll.c; ui.patch)
+target_sources(game_data PRIVATE game/recollection_scroll.c)
 target_sources(game_data PRIVATE game/menu_sounds.c)
+# Smith Job Timers: the smith's Receive list with the time left (game/smith_jobs.c; ui.patch)
+target_sources(game_data PRIVATE game/smith_jobs.c)
+# the font layout of the disc's release (game/release_text.h; ui.patch)
+target_sources(game_data PRIVATE game/release_text.c)
+# the mods' plugins (port/include/port/mod_api.h, modding/include/holyland_mod.h): the game's side of their events
+target_sources(game_data PRIVATE game/mod_events.c)
+target_sources(game_data PRIVATE game/arachnophobia.c game/arachnophobia_picture.c game/arachnophobia_billboard.c) # Arachnophobia mode (game/arachnophobia.h)
 target_sources(kf4_port PRIVATE port/platform/hands.c port/platform/hands_rules.c)
+# the HUD's fade when idle (port/include/port/hud_fade.h): the setting and timing, and what wakes it
+target_sources(kf4_port PRIVATE port/platform/hud_fade.c)
+target_sources(game_data PRIVATE game/hud_fade.c)
 # the game's main is called by the host's (port/platform/main_host.c)
 set_source_files_properties(${KF4_SRC}/src/game/main.c PROPERTIES
     COMPILE_DEFINITIONS "main=kf4_game_main")
 
+# Mods can hook any of the game's functions (port/platform/mod_hooks.c): each starts with 16 bytes of no-ops a hook
+# writes a jump over (KF4_HOOK_FLAGS). x86-64 with clang or gcc. So that a hook catches every call, none is inlined
+# into its callers, nor (gcc) sent to a specialised or merged copy, split, or assumed to leave registers or memory
+# as the game's own does (KF4_HOOK_EVERY_CALL_FLAGS: what the noipa attribute does, for a whole file). Only what is
+# declared `inline` is still inlined: the port's helpers in headers (port/include/port/vu_float.h, the game's
+# math/vu0.h), which the game's maths needs inlined (-fno-inline made the game's thread ~70% slower), and the
+# patches' `static inline` helpers; none of them is a game function a mod finds by name (cmake/mod_hookable.cmake).
+# The game's own folders only: Holyland's game-side features (game/, in game_data and game_host) have no pad and
+# can't be hooked, but for the pad's probe (game/mod_events.c). The float results are the same (no contraction:
+# KF4_GAME_FLAGS), and the pictures and state byte for byte (tools/build_compare.py).
+set(KF4_HOOK_FLAGS)
+set(KF4_HOOK_EVERY_CALL_FLAGS)
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$" AND CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
+    set(KF4_HOOK_FLAGS -fpatchable-function-entry=16)
+    if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
+        set(KF4_HOOK_EVERY_CALL_FLAGS -fno-inline-functions -fno-inline-small-functions -fno-inline-functions-called-once
+            -fno-partial-inlining -fno-ipa-cp -fno-ipa-cp-clone -fno-ipa-sra
+            -fno-ipa-icf -fno-ipa-ra -fno-ipa-pure-const -fno-ipa-modref -fno-ipa-reference -fno-ipa-vrp
+            -fno-ipa-bit-cp -fno-ipa-stack-alignment)
+    else()
+        set(KF4_HOOK_EVERY_CALL_FLAGS -finline-hint-functions) # (clang's -fno-inline-functions inlines none at all)
+    endif()
+endif()
+foreach(target ${KF4_GAME_TARGETS})
+    if(NOT target STREQUAL "game_data")
+        target_compile_options(${target} PRIVATE ${KF4_HOOK_FLAGS} ${KF4_HOOK_EVERY_CALL_FLAGS})
+    endif()
+endforeach()
+set_source_files_properties(game/mod_events.c PROPERTIES COMPILE_OPTIONS "${KF4_HOOK_FLAGS}")
 # Every game file calls the PS2's math library, not the host's (port/include/port/libm_ps2.h)
 foreach(target ${KF4_GAME_TARGETS} game_host)
-    target_include_directories(${target} PRIVATE ${KF4_SRC}/src/game port/include)
+    target_include_directories(${target} PRIVATE ${KF4_SRC}/src/game port/include modding/include)
     target_compile_options(${target} PRIVATE ${KF4_GAME_FLAGS} ${KF4_EE_FLOAT_FLAGS} ${KF4_GAME_ERRORS}
         -include ${CMAKE_SOURCE_DIR}/port/include/port/libm_ps2.h)
 endforeach()
@@ -719,7 +865,13 @@ set_target_properties(kf4_state_begin kf4_state_end ico_audio ${KF4_GAME_TARGETS
 add_executable(kf4 port/platform/main_host.c $<TARGET_OBJECTS:kf4_state_begin> ${KF4_GAME_OBJECTS}
     $<TARGET_OBJECTS:ico_audio> $<TARGET_OBJECTS:kf4_state_end> $<TARGET_OBJECTS:game_host>)
 target_compile_options(kf4 PRIVATE ${KF4_GAME_FLAGS})
-target_link_libraries(kf4 PRIVATE kf4_port)
+target_link_libraries(kf4 PRIVATE kf4_port ${CMAKE_DL_LIBS})
+# Mods' plugins find the game's functions and variables by name and link against them (modding/): the program
+# exports its symbols (-rdynamic; on Windows every symbol, and an import library, libkf4.dll.a, to link plugins with)
+set_target_properties(kf4 PROPERTIES ENABLE_EXPORTS ON)
+if(MINGW)
+    target_link_options(kf4 PRIVATE -Wl,--export-all-symbols)
+endif()
 if(WIN32)
     # the icon (packaging/shared/holyland.ico) in the .exe, for Explorer, the taskbar and the window
     enable_language(RC)
@@ -787,6 +939,13 @@ if(TARGET kf4_gs)
     target_link_libraries(gsn_vram_test PRIVATE kf4_gs)
     if(KF4_TESTS)
         add_test(NAME gsn_vram COMMAND gsn_vram_test)
+        if(APPLE)
+            # (Granite finds no Vulkan library on macOS's search path: the loader's or MoltenVK's, Homebrew's)
+            find_library(KF4_MACOS_VULKAN NAMES vulkan.1 MoltenVK PATHS /opt/homebrew/lib /usr/local/lib)
+            if(KF4_MACOS_VULKAN)
+                set_tests_properties(gsn_vram PROPERTIES ENVIRONMENT GRANITE_VULKAN_LIBRARY=${KF4_MACOS_VULKAN})
+            endif()
+        endif()
         set_tests_properties(gsn_vram PROPERTIES SKIP_RETURN_CODE 77)
     endif()
 endif()
@@ -819,6 +978,17 @@ if(KF4_TESTS)
     add_test(NAME zones COMMAND zones_test)
 endif()
 
+# Program 0x280's skins and shines grouped in the scene (port/gs/scene/scn_group.h)
+add_executable(scn_group_test tests/scn_group_test.cpp)
+target_include_directories(scn_group_test PRIVATE port/gs/scene)
+set_target_properties(scn_group_test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+if(NOT MSVC)
+    target_compile_options(scn_group_test PRIVATE -Wall -Wextra -Wshadow)
+endif()
+if(KF4_TESTS)
+    add_test(NAME scn_group COMMAND scn_group_test)
+endif()
+
 # The function profiler: its counts, the ELF symbols that name them, and a live run on a busy thread
 # (port/platform/sample_table.c, elf_symbols.c, sampler.c)
 add_executable(sampler_test tests/sampler_test.c)
@@ -840,6 +1010,54 @@ if(NOT WIN32)
 endif()
 if(KF4_TESTS)
     add_test(NAME file_replace COMMAND file_replace_test ${CMAKE_CURRENT_BINARY_DIR})
+endif()
+
+# The releases' table and the data fixes (port/platform/disc_release.c, disc_fixes.c; docs/port/DISCS.md)
+add_executable(disc_release_test tests/disc_release_test.c port/platform/disc_release.c port/platform/disc_fixes.c)
+target_include_directories(disc_release_test PRIVATE port/include)
+if(NOT WIN32)
+    target_compile_options(disc_release_test PRIVATE -Wall -Wextra -Wshadow)
+endif()
+if(KF4_TESTS)
+    add_test(NAME disc_release COMMAND disc_release_test)
+endif()
+
+# Holyland's own words in each language and the game font's codes (port/platform/own_text.cpp, own_glyphs.cpp), and
+# every word in the code translated in every language (tools/own_text.py check)
+add_executable(own_text_test tests/own_text_test.cpp port/platform/own_text.cpp port/platform/own_glyphs.cpp)
+target_include_directories(own_text_test PRIVATE port/include)
+set_target_properties(own_text_test PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+if(NOT WIN32)
+    target_compile_options(own_text_test PRIVATE -Wall -Wextra -Wshadow)
+endif()
+if(KF4_TESTS)
+    add_test(NAME own_text COMMAND own_text_test)
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    if(Python3_Interpreter_FOUND AND EXISTS ${CMAKE_SOURCE_DIR}/launcher) # (a release's source has no launcher/)
+        add_test(NAME own_text_complete COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/own_text.py check)
+    endif()
+endif()
+
+# The discs the player added, in launcher.json (port/platform/disc_list.cpp, port/include/port/disc_list.hpp)
+add_executable(disc_list_test tests/disc_list_test.cpp port/platform/disc_list.cpp port/platform/disc_release.c
+               port/platform/file_replace.c third_party/cjson/cJSON.c)
+target_include_directories(disc_list_test PRIVATE port/include third_party/cjson)
+set_target_properties(disc_list_test PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+if(NOT WIN32)
+    target_compile_options(disc_list_test PRIVATE -Wall -Wextra -Wshadow)
+endif()
+if(KF4_TESTS)
+    add_test(NAME disc_list COMMAND disc_list_test)
+endif()
+
+# The screen shaders' grid and names (port/platform/screen_shader.c, port/include/port/screen_shader.h)
+add_executable(screen_shader_test tests/screen_shader_test.c port/platform/screen_shader.c)
+target_include_directories(screen_shader_test PRIVATE port/include)
+if(NOT WIN32)
+    target_compile_options(screen_shader_test PRIVATE -Wall -Wextra -Wshadow)
+endif()
+if(KF4_TESTS)
+    add_test(NAME screen_shader COMMAND screen_shader_test)
 endif()
 
 # (port/platform/update_notice.c, data_dir.c; docs/port/LAUNCHER.md)
@@ -875,6 +1093,36 @@ if(NOT WIN32)
 endif()
 if(KF4_TESTS)
     add_test(NAME mpeg_demux COMMAND mpeg_demux_test)
+endif()
+
+# Mods' hooks (port/platform/mod_hooks.c), on functions with the game's hook pad, found by name as in kf4
+if(KF4_HOOK_FLAGS AND NOT WIN32)
+    add_executable(mod_hooks_test tests/mod_hooks_test.c port/platform/mod_hooks.c)
+    target_include_directories(mod_hooks_test PRIVATE port/include modding/include)
+    target_compile_options(mod_hooks_test PRIVATE ${KF4_HOOK_FLAGS} -Wall -Wextra -Wshadow)
+    target_link_libraries(mod_hooks_test PRIVATE ${CMAKE_DL_LIBS} Threads::Threads)
+    set_target_properties(mod_hooks_test PROPERTIES ENABLE_EXPORTS ON INTERPROCEDURAL_OPTIMIZATION OFF)
+endif()
+
+# Mods (port/platform/mods.c): the text code, the rebuilt message table and name records, and a small extracted
+# disc whose KF4.DAT members a mods folder replaces, read back as the game reads them (with port/platform/disc.c)
+add_executable(mods_test tests/mods_test.c port/platform/mods.c port/platform/disc.c port/platform/disc_release.c port/platform/disc_image.c
+               port/platform/iso9660.c port/platform/signs.c third_party/cjson/cJSON.c)
+target_include_directories(mods_test PRIVATE port/include third_party/cjson)
+target_link_libraries(mods_test PRIVATE kf4_mods_install kf4_chdr Threads::Threads)
+if(NOT WIN32)
+    target_compile_options(mods_test PRIVATE -Wall -Wextra -Wshadow)
+endif()
+if(KF4_TESTS)
+    add_test(NAME mods COMMAND mods_test ${CMAKE_CURRENT_BINARY_DIR}/mods_test_tmp)
+    # mods' hooks: the game's functions only (padded), chained, shares (port/platform/mod_hooks.c); x86-64 Linux
+    # (the code writes)
+    if(KF4_HOOK_FLAGS AND NOT WIN32)
+        add_test(NAME mod_hooks COMMAND mod_hooks_test)
+    endif()
+    # a change to what mods are built against is meant, not by the way (cmake/mod_hookable.cmake)
+    add_test(NAME mods_game_interface COMMAND ${CMAKE_COMMAND} -DEXPECTED_FILE=${CMAKE_SOURCE_DIR}/modding/game_interface.txt
+        -DACTUAL=${KF4_GAME_INTERFACE} -P ${CMAKE_SOURCE_DIR}/cmake/check_game_interface.cmake)
 endif()
 
 # The picture's anti-aliasing methods by name (port/include/port/antialias.h, header only)
@@ -961,6 +1209,18 @@ if(KF4_TESTS)
     add_test(NAME sidestep_room COMMAND sidestep_room_test)
 endif()
 
+# Arachnophobia's picture: put into a spider's texture table, and its rectangle on the screen
+# (game/arachnophobia_picture.c, game/arachnophobia_billboard.c)
+add_executable(arachnophobia_picture_test tests/arachnophobia_picture_test.c game/arachnophobia_picture.c
+               game/arachnophobia_billboard.c)
+if(NOT WIN32)
+    target_compile_options(arachnophobia_picture_test PRIVATE -Wall -Wextra -Wshadow)
+    target_link_libraries(arachnophobia_picture_test PRIVATE m)
+endif()
+if(KF4_TESTS)
+    add_test(NAME arachnophobia_picture COMMAND arachnophobia_picture_test)
+endif()
+
 # The menus' pointer: hit-testing lines, stepping the cursor, clicks (game/menu_pointer.c)
 add_executable(menu_pointer_test tests/menu_pointer_test.c game/menu_pointer.c)
 target_include_directories(menu_pointer_test PRIVATE port/include)
@@ -1012,6 +1272,16 @@ if(KF4_TESTS)
     add_test(NAME quick_info COMMAND quick_info_test)
 endif()
 
+# the quick save history's rule: which saves it keeps (port/platform/quick_history_rules.c)
+add_executable(quick_history_test tests/quick_history_test.c port/platform/quick_history_rules.c)
+target_include_directories(quick_history_test PRIVATE port/include)
+if(NOT WIN32)
+    target_compile_options(quick_history_test PRIVATE -Wall -Wextra -Wshadow)
+endif()
+if(KF4_TESTS)
+    add_test(NAME quick_history COMMAND quick_history_test)
+endif()
+
 # Twin-stick controls: the sticks as the game's buttons and the speeds they set (port/sdk/twin_stick.c)
 add_executable(hands_test tests/hands_test.c port/platform/hands_rules.c)
 target_include_directories(hands_test PRIVATE port/include)
@@ -1030,6 +1300,20 @@ if(NOT WIN32)
 endif()
 if(KF4_TESTS)
     add_test(NAME twin_stick COMMAND twin_stick_test)
+endif()
+
+# A controller's layouts in play: each layout's buttons, none pressing two actions (port/sdk/controller_layouts.c)
+if(TARGET SDL3::SDL3)
+    add_executable(controller_layouts_test tests/controller_layouts_test.c port/sdk/controller_layouts.c)
+    target_include_directories(controller_layouts_test PRIVATE port/include)
+    target_compile_definitions(controller_layouts_test PRIVATE KF4_HAVE_SDL)
+    target_link_libraries(controller_layouts_test PRIVATE SDL3::SDL3)
+    if(NOT WIN32)
+        target_compile_options(controller_layouts_test PRIVATE -Wall -Wextra -Wshadow)
+    endif()
+    if(KF4_TESTS)
+        add_test(NAME controller_layouts COMMAND controller_layouts_test)
+    endif()
 endif()
 
 # The keyboard's walking: W A S D as the game's walking buttons, twin-stick on or off (port/sdk/walk_keys.c)
@@ -1072,6 +1356,17 @@ if(NOT MSVC)
 endif()
 if(KF4_TESTS)
     add_test(NAME pcr_budget COMMAND pcr_budget_test)
+endif()
+
+# The scene renderer's pictures between by pull: which moment is drawn (port/gs/pc/pcr_pull.h)
+add_executable(pcr_pull_test tests/pcr_pull_test.cpp)
+target_include_directories(pcr_pull_test PRIVATE port/gs/pc)
+set_target_properties(pcr_pull_test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+if(NOT MSVC)
+    target_compile_options(pcr_pull_test PRIVATE -Wall -Wextra -Wshadow)
+endif()
+if(KF4_TESTS)
+    add_test(NAME pcr_pull COMMAND pcr_pull_test)
 endif()
 
 # The synchronization2 layer's choices: the loader's variable, its value, which GPUs need the layer (port/gs/pc/pcr_sync2.h)
@@ -1160,6 +1455,32 @@ if(KF4_TESTS)
     add_test(NAME ui_setup COMMAND ui_setup_test)
 endif()
 
+# Mod packages (port/include/port/mods_install.h): layouts, unsafe paths, ids, updates waiting, removals, the tidy
+add_executable(mods_install_test tests/mods_install_test.cpp port/report/zip_archive.cpp third_party/cjson/cJSON.c)
+target_include_directories(mods_install_test PRIVATE port/include port/report third_party/cjson third_party/libchdr)
+target_link_libraries(mods_install_test PRIVATE kf4_mods_install kf4_chdr)
+set_target_properties(mods_install_test PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+if(NOT MSVC)
+    target_compile_options(mods_install_test PRIVATE -Wall -Wextra -Wshadow)
+endif()
+if(KF4_TESTS)
+    add_test(NAME mods_install COMMAND mods_install_test ${CMAKE_CURRENT_BINARY_DIR}/mods_install_test_tmp)
+endif()
+
+# A mod from the mods site (port/include/port/mod_link.hpp): links, signed entries good and bad against a pretend site,
+# the launcher's link handed over, the running game's lock
+add_executable(mod_link_test tests/mod_link_test.cpp port/report/zip_archive.cpp third_party/cjson/cJSON.c)
+target_include_directories(mod_link_test PRIVATE port/include port/report third_party/cjson third_party/libchdr
+                           third_party/monocypher)
+target_link_libraries(mod_link_test PRIVATE kf4_mod_link kf4_mods_install kf4_chdr)
+set_target_properties(mod_link_test PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+if(NOT MSVC)
+    target_compile_options(mod_link_test PRIVATE -Wall -Wextra -Wshadow)
+endif()
+if(KF4_TESTS)
+    add_test(NAME mod_link COMMAND mod_link_test ${CMAKE_CURRENT_BINARY_DIR}/mod_link_test_tmp)
+endif()
+
 # The problem report's parts (port/report/report_text.hpp, zip_archive.hpp, report_bundle.hpp): redaction, the issue
 # link, a log's start and end, a zip read back, a bundle's saves budget
 add_executable(report_test tests/report_test.cpp port/report/report_text.cpp port/report/zip_archive.cpp
@@ -1244,8 +1565,23 @@ if(KF4_TESTS)
     add_test(NAME flash_ring COMMAND flash_ring_test)
 endif()
 
+# The pictures' thread's copy of ImGui's draw lists (port/platform/kept_overlay.hpp): never one naming textures ImGui
+# has destroyed since
+if(TARGET imgui)
+    add_executable(kept_overlay_test tests/kept_overlay_test.cpp)
+    target_include_directories(kept_overlay_test PRIVATE port/platform)
+    target_link_libraries(kept_overlay_test PRIVATE imgui)
+    set_target_properties(kept_overlay_test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+    if(NOT MSVC)
+        target_compile_options(kept_overlay_test PRIVATE -Wall -Wextra -Wshadow)
+    endif()
+    if(KF4_TESTS)
+        add_test(NAME kept_overlay COMMAND kept_overlay_test)
+    endif()
+endif()
+
 # The GIF front end (port/gs/shared/pcr_gif.cpp; the PC and scene renderers'): GIF packets into events, no VRAM, no drawing
-add_library(kf4_pc_gif STATIC port/gs/shared/pcr_gif.cpp)
+add_library(kf4_pc_gif STATIC port/gs/shared/pcr_gif.cpp port/gs/shared/known_uploads.cpp)
 target_include_directories(kf4_pc_gif PUBLIC port/gs/pc port/gs/shared PRIVATE port/include)
 set_target_properties(kf4_pc_gif PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
 add_executable(pcr_gif_test tests/pcr_gif_test.cpp)
@@ -1257,6 +1593,18 @@ if(NOT MSVC)
 endif()
 if(KF4_TESTS)
     add_test(NAME pcr_gif COMMAND pcr_gif_test)
+endif()
+
+# Texture uploads known by where they come from (port/gs/shared/known_uploads.h, in kf4_pc_gif): the same streams fed to
+# the front end as they are and named, the same events
+add_executable(known_uploads_test tests/known_uploads_test.cpp)
+target_link_libraries(known_uploads_test PRIVATE kf4_pc_gif)
+set_target_properties(known_uploads_test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+if(NOT MSVC)
+    target_compile_options(known_uploads_test PRIVATE -Wall -Wextra -Wshadow)
+endif()
+if(KF4_TESTS)
+    add_test(NAME known_uploads COMMAND known_uploads_test)
 endif()
 
 # The PC renderer's frame walk rules (port/gs/pc/pcr_frame_walk.h, header only): the registers of a frame's own walk
@@ -1321,11 +1669,20 @@ target_include_directories(kf4_gsn_vram PUBLIC port/gs/shared)
 add_library(kf4_key_pictures STATIC port/gs/shared/key_pictures.cpp port/gs/shared/key_letters.cpp)
 target_include_directories(kf4_key_pictures PUBLIC port/gs/shared)
 set_target_properties(kf4_key_pictures PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+# the Japanese disc's letters drawn again (port/gs/shared/full_letters.h, made by tools/make_full_letters.py), carried
+# in the game
+add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/full_letters_blob.cpp
+    COMMAND ${CMAKE_COMMAND} -DIN=${CMAKE_SOURCE_DIR}/port/gs/shared/full_letters.zst
+            -DOUT=${CMAKE_BINARY_DIR}/full_letters_blob.cpp -DNAME=full_letters_zst
+            -P ${CMAKE_SOURCE_DIR}/cmake/binary_array.cmake
+    DEPENDS ${CMAKE_SOURCE_DIR}/port/gs/shared/full_letters.zst ${CMAKE_SOURCE_DIR}/cmake/binary_array.cmake
+    COMMENT "The Japanese letters" VERBATIM)
 add_library(kf4_pc_textures STATIC port/gs/shared/pcr_textures.cpp port/gs/shared/finer_pictures.cpp
-            port/gs/shared/font_sheet.cpp port/gs/shared/text_pictures.cpp port/gs/shared/button_pictures.cpp
-            port/gs/shared/mip_chain.cpp)
+            port/gs/shared/font_sheet.cpp port/gs/shared/full_letters.cpp ${CMAKE_BINARY_DIR}/full_letters_blob.cpp
+            port/gs/shared/text_pictures.cpp port/gs/shared/button_pictures.cpp port/gs/shared/mip_chain.cpp)
 target_include_directories(kf4_pc_textures PUBLIC port/gs/shared)
-target_link_libraries(kf4_pc_textures PUBLIC kf4_gsn_vram kf4_key_pictures)
+target_include_directories(kf4_pc_textures PRIVATE third_party/libchdr/deps/zstd-1.5.7)
+target_link_libraries(kf4_pc_textures PUBLIC kf4_gsn_vram kf4_key_pictures PRIVATE kf4_chdr)
 set_target_properties(kf4_pc_textures PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
 # against the same uploads written into a 4 MB VRAM with gsn_vram.c in order
 add_executable(pcr_textures_test tests/pcr_textures_test.cpp)
@@ -1455,11 +1812,11 @@ endif()
 add_test(NAME pass_draw COMMAND pass_draw_test)
 
 # Windows: put the DLLs the program needs next to it, so it runs from Explorer or a shortcut (SDL3, and
-# llvm-mingw's C++ runtime, which paraLLEl-GS needs)
+# llvm-mingw's C++ runtime, which paraLLEl-GS needs, and its pthreads, which the mods code uses)
 if(WIN32)
     get_filename_component(KF4_COMPILER_BIN ${CMAKE_C_COMPILER} DIRECTORY)
     set(KF4_RUNTIME_DLLS)
-    foreach(dll libc++.dll libunwind.dll)
+    foreach(dll libc++.dll libunwind.dll libwinpthread-1.dll)
         find_file(KF4_DLL_${dll} ${dll} PATHS ${KF4_COMPILER_BIN} ${KF4_COMPILER_BIN}/../x86_64-w64-mingw32/bin
             NO_DEFAULT_PATH)
         if(KF4_DLL_${dll})
@@ -1470,4 +1827,23 @@ if(WIN32)
         COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_RUNTIME_DLLS:kf4> ${KF4_RUNTIME_DLLS}
             $<TARGET_FILE_DIR:kf4>
         COMMAND_EXPAND_LISTS)
+    # every DLL kf4.exe and its DLLs import is beside it or Windows' own (v0.3.0 lacked libwinpthread-1.dll and
+    # did not start on players' computers)
+    find_program(KF4_OBJDUMP NAMES llvm-objdump objdump HINTS ${KF4_COMPILER_BIN} NO_CACHE)
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    if(KF4_OBJDUMP AND Python3_Interpreter_FOUND)
+        add_test(NAME windows_dlls COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/windows_dlls_check.py
+            ${KF4_OBJDUMP} $<TARGET_FILE:kf4>)
+    else()
+        message(WARNING "no objdump or Python 3: the windows_dlls test is left out")
+    endif()
+endif()
+
+# ---- Mods' plugins ----------------------------------------------------------------------------------------------
+# -DKF4_MODS_SRC=<a folder of mods>: the plugin of each mod there with a src/CMakeLists.txt is built with the program,
+# into <mod>/bin/<system>/ (modding/holyland_mod.cmake, docs/port/MODDING.md)
+set(KF4_MODS_SRC "" CACHE PATH "A folder of mods whose plugins to build (each <mod>/src/CMakeLists.txt)")
+set(KF4_ROOT ${CMAKE_SOURCE_DIR})
+if(KF4_MODS_SRC)
+    include(modding/holyland_mod.cmake)
 endif()

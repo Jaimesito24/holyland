@@ -182,6 +182,87 @@ samples, about 140 MB each), and there are three sets (kf4-pc's, the pump's, the
 holds 2.4 GB. Less needs fewer or smaller copies (only the rows of the buffer shown, or only the surfaces the walk
 draws on).
 
+## Known uploads: the textures named by where they come from (2026-12-03)
+
+The game sends most of its textures again every frame: each slot's texture table is a list of DMA REF tags to upload
+packets built once, when the table was loaded (decomp's `gfx/texture_table.c`). Until now the renderer was handed
+every byte of them each frame (2.6-7.7 MB: copied into kf4-pc's inbox, gathered by the GIF front end, then hashed and
+compared by the texture store to find the upload it already had).
+
+Now the DMA thread names them (`port/gs/shared/known_uploads.h`). An IMAGE tag whose data is whole in a feed read
+straight from EE RAM is a block, found by its EE address and size and compared byte for byte with the copy kept when
+it was first sent; a new block, or new bytes at a known place, is kept once under a new id in `KnownBlocks`, which the
+two threads share. The renderer's feed (only the renderer's: paraLLEl-GS, GS captures and frame_interp.c's replays
+still get the game's bytes) has the IMAGE tag replaced by one A+D write of the port's register 0x7A naming the block.
+The front end reads the block's bytes in its place and reports `image_upload_known`; the texture store makes the
+upload again from the chunk it kept for that block at that place (`TextureStore::upload_known`: nothing hashed or
+compared), or takes it as an ordinary upload. Blocks the DMA thread lets go (new bytes at their place, or past a
+128 MB cap, least recently named first) are forgotten through the same register, after the writes that named them.
+A named feed is smaller than the game's packets it stands for, so it carries their size too (`pcr_gif_named`): the
+shell counts a frame's stretch in the game's bytes, as frame_interp.c does, or no frame would be kept for its pictures
+between (the first build's fault: every picture between drawn without the frame, 959 a second, caught by the pace
+test). VIF1's DIRECT now hands its whole payload to gs.c at once, not 4 KB at a time, so that a texture's IMAGE data is
+whole in one feed. `KF4_KNOWN_UPLOADS=0` turns it off (to compare).
+
+- Exact: pictures byte for byte the same on and off (headless dumps at 009, 000, 099 and 056, widescreen, `--renderer
+  pc`; all 64 maps loaded one after another in one run: 64 of 64 the same; at 009 at `--frame-rate 240` with
+  `KF4_INTERP_DRAW_ALL=1`, the pictures between too: 32 of 32, the same frames kept, 794 of 795); `known_uploads_test` feeds the same
+  streams to two front ends, one through the naming, and wants the same events; `pcr_textures_test`'s
+  `known_uploads_same` wants the same VRAM and textures from `upload_known` as from `upload`. ASan, UBSan and TSan
+  runs clean.
+- What it names: at 009, 65,641 of 76,398 uploads in a 2,600-vblank run (4.1 GB the renderer was not sent), from
+  117 blocks (6 MB kept); over all 64 maps, 177,161 of 217,559 from 2,212 blocks, 6 of them met with new bytes at
+  their place, 256 let go at the cap.
+- Speed: no measurable change in pictures a second. `pace_test.py --frame-rate unlocked`, three runs each, alternated,
+  one build with `KF4_KNOWN_UPLOADS` 0 and 1: 009 162.6 off (156-173) against 174.6 on (172-179); 000 227.5 off
+  (213-244) against 212.2 on (201-228); both inside the runs' spread, and in opposite directions. Before it, the
+  upload path was about 5% of kf4-pc's time at 009, and what it takes away (the hash and compare, the gathering,
+  about 2-3%) is less than the noise; the store's ownership walk (`own`, about 2.7%) is still made for every upload.
+  What it does take away: 3 GB of 5 GB of packets the renderer is handed in a 3,000-vblank run at 009.
+
+## Screen shaders: the CRT look (2026-12-03)
+
+Display > CRT > Screen Shader (`display.screen_shader`, `--screen-shader`): the picture drawn into the window like a
+CRT TV shows it, in place of the Scaling Filter. Ported from Verdite1 (its `port/renderer/vulkan/shaders/screen*`):
+Scanlines, Timothy Lottes' CRT flat and curved (public domain) and Hyllian's CRT (MIT, two passes, notice kept in
+`port/platform/shaders/hyllian.glsl`), with Hyllian's phosphor mask, curvature, scanline strength and brightness as
+settings shown with it. Verdite1's Sharp bilinear and LCD were left out.
+
+- The Vulkan presenter draws it (`port/platform/present_vk_screen.cpp`), in its render pass, from the PC renderer's
+  picture at its own size (`GsnScanout::image_view`); the renderer is told not to scale while a shader is on. The SDL
+  presenter has none. Menus and the overlay draw over it untouched.
+- The grid (`port_screen_grid`, tested by `screen_shader_test`): the game's 448 lines are 448 beams where the
+  letterbox has 3 window pixels a line (1344 high or more), else 224 beams of two lines averaged, so the gaps show.
+- A shader is a table entry in `port/include/port/screen_shader.h` and one in `present_vk_screen.cpp`'s `STAGES`;
+  `tools/screen_shaders.sh` compiles them into the committed `port/platform/shaders/screen_spirv.h`.
+- Cost (RX 9070 XT, 2560 x 1440, 009:0, the presenter's own GPU time, `KF4_PRESENT_TIME=1`): off 0.054 ms a
+  picture (a copy of the renderer's scaled picture; the renderer's scaling is not counted there), Scanlines 0.067,
+  CRT and Curved CRT 0.24, Hyllian 0.12.
+
+## The retro look (2026-12-07)
+
+Display > Screen > Screen Shader: **Retro** (`display.screen_shader`: "retro"), the picture as a smaller, shallower
+screen shows it, every part a setting: `retro_pixels` (game pixels a block), `retro_bits` (a colour channel),
+`retro_dither` (Bayer 2 x 2, 4 x 4, 8 x 8, or a hash) and `retro_dither_amount`, `retro_gray`, `retro_tint` (none,
+sepia, green, amber, cold, purple, blue, red, pink), and contrast, gamma, colour, scanlines, curvature, vignette and
+brightness. The player menu's Preset row sets all of it at once: CRT, VHS, Queen's Domain, PS1, Game Boy, Amber
+Terminal, 1-Bit. The tape's faults are `retro_vhs_*`: the colour apart at the edges, the slow wave that sways the
+picture, the dashes of a worn tape and the cut that keeps the bright ones, the picture's rare slip, and the bars at
+the top and bottom. The dashes, the wave and the slip move with `retro_time`, a wall clock from the presenter, so a
+paused game still looks taped.
+
+- `port/platform/shaders/screen_retro.frag` (`tools/screen_shaders.sh`), drawn like the others: the picture at its
+  own size, the game's grid for its blocks and beams, the letterbox for everything else.
+- The push constants grew from 44 to 124 bytes (`screen.glsl`): Vulkan guarantees only 128, so a further part of the
+  look needs a uniform buffer rather than another push constant.
+- The tape's faults follow Retro Look Pro's `VHS_RetroLook`: `frac(y + _OffsetPosY)` for the slip, `cos((y + cos(t /
+  4)) * 100) / _OffsetDistortion` for the wave, `_OffsetColor * distance(uv, 0.5) * 2` for the colour, the noise
+  texture divided into the picture (`col2 / col`) and cut at `_TexCut`, and `_Stripes` for the bars. The noise is
+  worked out per pixel (two octaves of value noise, thresholded to sparse dashes) instead of a texture, so the shader
+  needs nothing but the picture.
+- Queen's Domain's look is what its pictures show: 2 window pixels a block at 1080p. A 4:3 picture fills 1080p at
+  2.4 window pixels a game pixel, so Retro is a little coarser there; at 900p it is 2.
+
 ## Drivers without synchronization2 (2026-11-22)
 
 Granite makes no device without `VK_KHR_synchronization2` (Vulkan 1.3's core; an extension before it): "KHR_synchronization2
@@ -583,7 +664,8 @@ on the GS, and the depth test's GEQUAL lets the later draw win: no Z added to an
   half, one loses along a thin line (at 1x the GS has the same, as single pixels).
 - Read at the pixel's middle even in the shaders run once a sample (the cut-outs' SSAA): read at each sample, a
   sample's Z rounded apart from the pixel's Z that other draws gave it, and the moss over a cut-out lost there.
-- Any GPU with `depthClamp` and `shaderInt64` (every desktop one); without them, or with `KF4_PC_EXACT_Z=0`, the GPU's interpolated depth
+- Any GPU with `depthClamp` (every desktop one; the plane's integers are 32-bit words since 2026-12-05, no `shaderInt64`);
+  without it, or with `KF4_PC_EXACT_Z=0`, the GPU's interpolated depth
   (decals lose to their surface here and there), and the log says so. The first version (same day) read the corners'
   Z with the barycentric extension (`pervertexEXT`), which older GPUs (NVIDIA before Turing, AMD before RDNA2, older
   Intel) lack. The shared Z gives the same pictures (map 063 walk at the owner's settings: 903 pixels over 157
@@ -594,7 +676,8 @@ on the GS, and the depth test's GEQUAL lets the later draw win: no Z added to an
   coinciding surfaces won turned with the camera. At map 063 (the owner's quick save 2) two map records both hold a
   see-through wall where they meet, and patches of it lit about 1.45 times as bright at one angle and not the next.
   Now each triangle's plane through its three corners as the GS gets them (12.4 X and Y in the target, Z with a
-  moved corner's fraction in 256ths) is worked out once, in 64- and 128-bit integers (`port/render/shaders/plane_z.h`,
+  moved corner's fraction in 256ths) is worked out once, in 64- and 128-bit integers made of 32-bit words
+  (`port/render/shaders/plane_z.h`'s `PzInt` and `PzWide`,
   tested against 128-bit C in `tests/plane_z_test.cpp`), as three fixed-point numbers of the plane alone: its Z at the
   target's pixel (0, 0) and its steps a pixel across and down, each the exact value rounded to 2^-26 of a Z. The
   fragment stage adds them up at its pixel in 32-bit words and rounds half to even (`pz_pixels_z`, within 2^-12 of a
@@ -608,7 +691,7 @@ on the GS, and the depth test's GEQUAL lets the later draw win: no Z added to an
   draw's provoking vertex, in a vertex shader that already spilled, about 10% longer, 2.44-2.52 ms.) The canvas's
   `Vertex` carries the other two corners (`other_xy`, `other_z`, `other_kick`: moved with the vertex in a picture
   between), and a triangle past the Z buffer's largest is no longer cut at it with exact Z (each pixel is clamped).
-  Needs `shaderInt64` as well as `depthClamp`; a triangle turned far past the screen in a picture between
+  A triangle turned far past the screen in a picture between
   (`PCR_PLANE_MOST`), or drawn from the eye's space (`whole_triangle.h`), keeps the interpolated Z.
 - **The fine part and decals (2026-11-15).** Below the whole Z the depth keeps up to 8 bits of the plane's fraction
   (`plane_z.h`'s `pz_fine_bits`), so that two surfaces a fraction of a Z apart, which the GS rounds to one Z far from

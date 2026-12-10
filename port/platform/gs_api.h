@@ -28,6 +28,9 @@ static inline void gsr_hang_reports_in(const char *folder) {
 static inline void gsr_gif(int path, const void *data, size_t bytes) {
     pcr_gif(path, data, bytes);
 }
+static inline void gsr_gif_named(int path, const void *data, size_t bytes, size_t game_bytes) {
+    pcr_gif_named(path, data, bytes, game_bytes);
+}
 static inline void gsr_gif_vblank(int path, const void *data, size_t bytes) {
     pcr_gif_vblank(path, data, bytes);
 }
@@ -45,6 +48,9 @@ static inline int gsr_pipelines_running(void) {
 }
 static inline int gsr_pipelines_building(int *done, int *total) {
     return pcr_pipelines_building(done, total);
+}
+static inline void gsr_field_screen_begins(void) {
+    pcr_field_screen_begins();
 }
 static inline void gsr_read_fifo(void *dst, uint32_t qwords) {
     pcr_read_fifo(dst, qwords);
@@ -119,11 +125,15 @@ static inline void gsr_set_font(int font) {
 static inline void gsr_set_glyphs(const GsnGlyphs *glyphs) {
     pcr_set_glyphs(glyphs);
 }
+static inline void gsr_set_disc(const char *disc) {
+    pcr_set_disc(disc);
+}
 static inline float gsr_key_width_u(const char *key_name) {
     return pcr_key_width_u(key_name);
 }
-static inline int gsr_hint_parts(const GsnHintSprite *sprite, const float widths_u[4], GsnHintPart *parts) {
-    return pcr_hint_parts(sprite, widths_u, parts);
+static inline int gsr_hint_parts(const GsnHintSprite *sprite, const float widths_u[4], const char *disc,
+                                 GsnHintPart *parts) {
+    return pcr_hint_parts(sprite, widths_u, disc, parts);
 }
 static inline void gsr_set_layer_z(int mode) {
     pcr_set_layer_z(mode);

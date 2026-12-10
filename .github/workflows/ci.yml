@@ -33,11 +33,11 @@ jobs:
         with:
           submodules: true
       - name: Check out what paraLLEl-GS needs
-        run: |
-          git -C third_party/parallel-gs submodule update --init Granite
-          git -C third_party/parallel-gs/Granite submodule update --init third_party/volk third_party/khronos/vulkan-headers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/submodules.sh
       - name: Install tools
-        run: sudo apt-get update && sudo apt-get install -y ninja-build gcc g++ ccache
+        run: sudo apt-get update && sudo apt-get install -y ninja-build gcc g++ ccache glslang-tools
       - name: Restore ccache
         uses: actions/cache/restore@v4
         with:
@@ -67,6 +67,45 @@ jobs:
           cat census.txt
           grep -q '^0 error(s) in' census.txt
 
+  # Apple Silicon (docs/port/MACOS.md): the developers' build with Homebrew's tools, and the unit tests. The players'
+  # build from a release's zip is release.yml's macos job.
+  macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - name: Check out what paraLLEl-GS needs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/submodules.sh
+      - name: Install tools
+        run: brew install ninja glslang sdl3 molten-vk ccache
+      - name: Restore ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: ccache-macos-${{ github.sha }}
+          restore-keys: ccache-macos-
+      - name: Configure
+        run: cmake --preset macos-clang -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+      - name: Build
+        run: |
+          ccache -z
+          cmake --build out/macos-clang
+          ccache -s
+      - name: Save ccache
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: ccache-macos-${{ github.sha }}
+      - name: VU1 self-test
+        run: out/macos-clang/vu1_test
+      # gsn_vram runs paraLLEl-GS on the GPU: the runner's (a VM's "Apple Paravirtual device") crashes it, an M1 passes
+      - name: Unit tests
+        run: ctest --test-dir out/macos-clang --output-on-failure -E '^gsn_vram$'
+
   windows:
     runs-on: windows-latest
     strategy:
@@ -86,9 +125,9 @@ jobs:
         with:
           submodules: true
       - name: Check out what paraLLEl-GS needs
-        run: |
-          git -C third_party/parallel-gs submodule update --init Granite
-          git -C third_party/parallel-gs/Granite submodule update --init third_party/volk third_party/khronos/vulkan-headers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/submodules.sh
       - name: Download llvm-mingw, SDL3, Ninja and ccache
         run: |
           mkdir -p "$RUNNER_TEMP/tools"
@@ -109,6 +148,10 @@ jobs:
           echo "$tools/ninja" >> "$GITHUB_PATH"
           echo "$tools/$cc" >> "$GITHUB_PATH"
           echo "SDL3_DIR=$tools/SDL3-$SDL3_VERSION/x86_64-w64-mingw32/lib/cmake/SDL3" >> "$GITHUB_ENV"
+      - name: Install glslang (the build makes the shaders)
+        run: |
+          /c/msys64/usr/bin/pacman -Sy --noconfirm mingw-w64-x86_64-glslang
+          echo "GLSLANG=C:/msys64/mingw64/bin/glslangValidator.exe" >> "$GITHUB_ENV"
       - name: Tool versions
         run: |
           which clang cmake ninja
@@ -123,7 +166,7 @@ jobs:
           restore-keys: ccache-windows-${{ matrix.llvm_mingw }}-
       - name: Configure
         run: |
-          cmake --preset windows-clang -DSDL3_DIR="$SDL3_DIR" \
+          cmake --preset windows-clang -DSDL3_DIR="$SDL3_DIR" -DKF4_GLSLANG="$GLSLANG" \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
       - name: Build
         run: |
@@ -140,6 +183,13 @@ jobs:
         run: out/windows-clang/vu1_test.exe
       - name: Unit tests
         run: ctest --test-dir out/windows-clang --output-on-failure
+      # As on a player's computer: only Windows' own folders on PATH (not llvm-mingw's, which has the compiler's
+      # DLLs), so a DLL missing beside kf4.exe stops it here with 0xC0000135 as it did players' v0.3.0
+      - name: Starts with only Windows on PATH
+        run: |
+          PATH="/c/Windows/System32:/c/Windows" out/windows-clang/kf4.exe --help > help.txt 2>&1 || true
+          cat help.txt
+          grep -q -- '--disc' help.txt
       - name: Census must be zero
         run: |
           python tools/port_census.py out/windows-clang > census.txt
@@ -155,15 +205,15 @@ jobs:
         with:
           submodules: true
       - name: Check out what paraLLEl-GS needs
-        run: |
-          git -C third_party/parallel-gs submodule update --init Granite
-          git -C third_party/parallel-gs/Granite submodule update --init third_party/volk third_party/khronos/vulkan-headers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/submodules.sh
       # SDL3 from the release's pinned source (packaging/linux/build-sdl3.sh: the runner's Ubuntu has no SDL3 package),
       # with what its build needs, kept between runs
       - name: Install tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build clang libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxtst-dev \
+          sudo apt-get install -y ninja-build clang glslang-tools libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxtst-dev \
             libxi-dev libxss-dev libxinerama-dev libxkbcommon-dev libwayland-dev libegl-dev libdecor-0-dev libpulse-dev \
             libasound2-dev libpipewire-0.3-dev libdbus-1-dev libudev-dev libdrm-dev libgbm-dev zstd zip unzip
       - name: Restore SDL3

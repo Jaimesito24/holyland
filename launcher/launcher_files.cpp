@@ -6,6 +6,7 @@
 #include <cstring>
 #include <fstream>
 #include <map>
+#include <memory>
 #include <sstream>
 #include <system_error>
 
@@ -72,6 +73,42 @@ std::optional<DataPaths> data_paths() {
     return DataPaths{fs::u8path(data), fs::u8path(builds)};
 }
 
+namespace {
+
+// The system's language's two letters ("fr"), or "" when it cannot be told
+std::string system_language() {
+#ifdef _WIN32
+    wchar_t name[LOCALE_NAME_MAX_LENGTH];
+    if (GetUserDefaultLocaleName(name, LOCALE_NAME_MAX_LENGTH) < 3)
+        return {};
+    return {char(name[0]), char(name[1])};
+#else
+    for (const char *variable : {"LC_ALL", "LC_MESSAGES", "LANG"}) {
+        const char *name = std::getenv(variable);
+        if (name != nullptr && name[0] != 0)
+            return std::strlen(name) >= 2 ? std::string(name, 2) : std::string();
+    }
+    return {};
+#endif
+}
+
+} // namespace
+
+DiscLanguage player_language(const fs::path &settings_json) {
+    DiscLanguage language = DISC_LANGUAGE_ENGLISH;
+    if (auto text = read_file(settings_json)) {
+        std::unique_ptr<cJSON, JsonDeleter> json(cJSON_Parse(text->c_str()));
+        const cJSON *game = json ? cJSON_GetObjectItemCaseSensitive(json.get(), "game") : nullptr;
+        const cJSON *code = game ? cJSON_GetObjectItemCaseSensitive(game, "language") : nullptr;
+        if (cJSON_IsString(code) && code->valuestring[0] != 0 && disc_language_from_code(code->valuestring, &language))
+            return language;
+    }
+    std::string code = system_language();
+    if (!code.empty() && disc_language_from_code(code.c_str(), &language))
+        return language;
+    return DISC_LANGUAGE_ENGLISH;
+}
+
 std::FILE *open_file(const fs::path &file, const char *mode) {
 #ifdef _WIN32
     std::wstring wide_mode(mode, mode + std::strlen(mode));
@@ -91,17 +128,7 @@ std::optional<std::string> read_file(const fs::path &file) {
 }
 
 std::string file_sha256(const fs::path &file) {
-    std::FILE *f = open_file(file, "rb");
-    if (f == nullptr)
-        return {};
-    Sha256Hasher hasher;
-    std::string buffer(1 << 20, '\0');
-    std::size_t got;
-    while ((got = std::fread(buffer.data(), 1, buffer.size(), f)) > 0)
-        hasher.add(std::string_view(buffer.data(), got));
-    bool failed = std::ferror(f) != 0;
-    std::fclose(f);
-    return failed ? std::string() : to_hex(hasher.finish());
+    return port::file_sha256(file);
 }
 
 #ifdef _WIN32

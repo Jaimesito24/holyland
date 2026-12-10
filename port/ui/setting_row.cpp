@@ -33,8 +33,11 @@ bool row_choice_enabled(const SettingRow &r, int choice) {
     if (choice < 0 || size_t(choice) >= r.choices.size()) {
         return false;
     }
-    bool (*enabled)() = r.choices[size_t(choice)].enabled;
-    return enabled == nullptr || enabled();
+    const Choice &c = r.choices[size_t(choice)];
+    if (r.choice_available != nullptr && !r.choice_available(c.value)) {
+        return false;
+    }
+    return c.enabled == nullptr || c.enabled();
 }
 
 void row_choose(const SettingRow &r, int choice) {
@@ -94,6 +97,11 @@ std::string row_value_text(const SettingRow &r) {
         }
         return text;
     case RowKind::action:
+        // (an action's own text when it gives one: a mod's "On after restart")
+        if (r.describe != nullptr) {
+            r.describe(0, text, sizeof(text));
+        }
+        break;
     case RowKind::heading:
     case RowKind::binding:
         break;

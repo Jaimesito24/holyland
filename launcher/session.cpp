@@ -1,6 +1,8 @@
 // One run of the launcher (session.h)
 #include "session.h"
 
+#include "port/own_text.h"
+
 #include <SDL3/SDL.h>
 
 #include <algorithm>
@@ -13,12 +15,14 @@
 #include <optional>
 #include <system_error>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "build_key.h"
 #include "build_strategy.h"
 #include "crash_report.h"
 #include "disc_check.h"
+#include "port/disc_list.hpp"
 #include "launcher_files.h"
 #include "platform.h"
 #include "product.h"
@@ -27,6 +31,7 @@
 #include "setup_flow.h"
 #include "setup_pages.h"
 #include "update_check.h"
+#include "port/mod_link_request.hpp"
 #include "window.h"
 
 #include "report_bundle.hpp" // keep_link_instead (port/report/)
@@ -104,7 +109,7 @@ public:
 private:
     mutable std::mutex mutex_;
     std::ofstream log_;
-    std::string stage_ = "Starting";
+    std::string stage_ = OWN_WORD("Starting");
     int done_steps_ = 0, total_steps_ = 0;
     std::deque<std::string> tail_;
     std::atomic<bool> cancelled_{false};
@@ -171,7 +176,7 @@ private:
     }
 
     BuildProgress &console_;
-    std::string stage_ = "Starting";
+    std::string stage_ = OWN_WORD("Starting");
     double fraction_ = 0;
 };
 
@@ -199,6 +204,8 @@ private:
 
     // DiscKeeper, for the setup's disc page
     bool keep_disc(const fs::path &disc) override;
+    // the disc the game chose for its next start (launcher.json's "disc", port/disc_list.hpp), kept when it can be played
+    void take_disc_from_game();
     const std::string &why_not() const override { return disc_error_; }
     std::optional<fs::path> pick_disc_the_old_way() override { return platform_.pick_disc(); }
 
@@ -209,7 +216,11 @@ private:
     int play();
     // an update to `tag` begun (self_update.h); a build going is stopped
     void start_update(std::string tag);
-    void show_game_stopped(int code, const std::vector<std::string> &argv); // (the game's, for a crash report)
+    // "The game stopped"; the tag of the release the player chose to update to there, or ""
+    std::string show_game_stopped(int code, const std::vector<std::string> &argv); // (the game's, for a crash report)
+    // A page's Update button, for a player whose game cannot get to its own offer: shown while a newer release is
+    // known. Its tag when the player pressed it, else "".
+    std::string update_button(Window &window);
 
     // a frame of each screen; returns the next screen
     Screen draw(Screen screen, Window &window);
@@ -234,6 +245,7 @@ private:
     std::string update_tag_;
     std::unique_ptr<UpdateRun> update_;
     std::string update_why_; // update_failed: why
+    std::string stopped_update_; // the release chosen on "The game stopped", for run()
     std::unique_ptr<BuildRun> build_;
     std::thread build_thread_;
 };
@@ -244,12 +256,25 @@ std::string manifest_of(const fs::path &content) {
 }
 
 int Session::run() {
+    // A mods site's link: the game's Mods tab installs it (port/include/port/mod_link_request.hpp). A game running
+    // takes it within a second; else this start goes on as any other, and the game takes it when it starts.
+    if (!options_.mod_link.empty()) {
+        if (!port::mod_link_request_put(paths_.data, options_.mod_link)) {
+            std::fprintf(stderr, "[%s] cannot hand %s to the game: %s cannot be written\n", kProductId,
+                         options_.mod_link.c_str(), paths_.data.u8string().c_str());
+        } else if (port::game_running(paths_.data)) {
+            std::fprintf(stderr, "[%s] %s handed to the game running\n", kProductId, options_.mod_link.c_str());
+            return 0;
+        }
+    }
     choices_ = read_choices(paths_.choices());
     std::error_code error;
     fs::create_directories(paths_.data, error);
     installation_ = platform_.installation(no_update_why_);
     if (installation_)
         installation_->remove_leftovers();
+    if (launcher_version()[0]) // (a developer's build leaves the links to the release the player installed)
+        platform_.register_mod_links();
     updates_.start(platform_, paths_, choices_, launcher_version());
     content_ = platform_.content_dir();
     std::string why;
@@ -259,7 +284,7 @@ int Session::run() {
         keep_disc(fs::u8path(options_.disc));
     } else if (!choices_.disc.empty()) {
         if (!keep_disc(fs::u8path(choices_.disc)))
-            disc_error_ = "The disc you chose last time is gone or changed. " + disc_error_;
+            disc_error_ = std::string(OWN_WORD("The disc you chose last time is gone or changed.")) + "\n" + disc_error_;
     }
 
     Screen screen = first_screen();
@@ -275,8 +300,16 @@ int Session::run() {
         if (screen != Screen::play)
             break;
         code = play();
-        // the player chose Update in the game, which then quit
+        take_disc_from_game(); // (its Language row may have chosen another release's disc for the next start)
+        if (code == PORT_EXIT_RESTART) { // the player chose Restart Holyland (mod changes): the same game again
+            std::fprintf(stderr, "[%s] the game asked to be started again\n", kProductId);
+            code = 0;
+            continue;
+        }
+        // the player chose Update in the game, which then quit, or on "The game stopped"
         auto tag = take_update_request(paths_);
+        if (!tag && !stopped_update_.empty())
+            tag = std::exchange(stopped_update_, std::string());
         if (!tag)
             break;
         start_update(*tag);
@@ -286,10 +319,17 @@ int Session::run() {
     return screen == Screen::restarted ? 0 : code;
 }
 
+// "Holyland 0.2.0", or "Holyland (developer's build)"
+std::string version_line(DiscLanguage language) {
+    return launcher_version()[0] ? std::string(kProductName) + " " + launcher_version()
+                                 : own_format(language, "%s (developer's build)", kProductName);
+}
+
 Screen Session::show_window(Screen screen) {
     std::string why;
-    std::string title = std::string(kProductName) + " " + (launcher_version()[0] ? launcher_version() : "(developer's build)");
-    auto window = Window::open(title, why);
+    DiscLanguage language = player_language(paths_.data / "settings.json");
+    std::string title = version_line(language);
+    auto window = Window::open(title, language, why);
     if (!window) {
         std::fprintf(stderr, "[%s] cannot open the launcher's window: %s\n", kProductId, why.c_str());
         return Screen::quit;
@@ -342,11 +382,6 @@ int Session::build_only() {
     if (options_.progress_lines)
         ProgressLines::print_done("Built");
     return 0;
-}
-
-// "Holyland 0.2.0", or "Holyland (developer's build)"
-std::string version_line() {
-    return std::string(kProductName) + (launcher_version()[0] ? std::string(" ") + launcher_version() : " (developer's build)");
 }
 
 // a log's lines as paragraphs
@@ -417,7 +452,30 @@ bool Session::keep_disc(const fs::path &path) {
         choices_.disc = meant;
         write_choices(paths_.choices(), choices_);
     }
+    // (the discs the player added, for the game's Language row: port/disc_list.hpp)
+    port::DiscList list = port::disc_list_load(paths_.data);
+    const port::KnownDisc *known = port::disc_list_release(list, check.serial);
+    if (known == nullptr || known->path != meant || list.playing != meant) {
+        list = port::disc_list_with(std::move(list), {meant, check.serial, check.languages});
+        list.playing = meant;
+        port::disc_list_save(paths_.data, list);
+    }
     return true;
+}
+
+void Session::take_disc_from_game() {
+    std::string chosen = read_choices(paths_.choices()).disc;
+    if (chosen.empty() || chosen == choices_.disc)
+        return;
+    std::string kept_error = disc_error_;
+    if (keep_disc(fs::u8path(chosen))) {
+        std::fprintf(stderr, "[%s] the game chose the disc %s\n", kProductId, chosen.c_str());
+        return;
+    }
+    std::fprintf(stderr, "[%s] the disc the game chose cannot be played (%s): %s again\n", kProductId,
+                 disc_error_.c_str(), choices_.disc.c_str());
+    disc_error_ = kept_error;
+    write_choices(paths_.choices(), choices_);
 }
 
 void Session::start_build() {
@@ -463,6 +521,7 @@ int Session::play() {
     std::error_code moved;
     fs::rename(paths_.game_log(), paths_.game_prev_log(), moved);
     spec.env.emplace_back("KF4_GAME_LOG", paths_.game_log().u8string());
+    spec.env.emplace_back("KF4_LAUNCHER", "1"); // (Restart Holyland: PORT_EXIT_RESTART, and run() starts it again)
     std::string why;
     auto game = platform_.start(spec, why);
     if (!game) {
@@ -484,8 +543,8 @@ int Session::play() {
     }
     std::fflush(stdout);
     log.close();
-    if (code != 0)
-        show_game_stopped(code, spec.argv);
+    if (code != 0 && code != PORT_EXIT_RESTART)
+        stopped_update_ = show_game_stopped(code, spec.argv);
     return code;
 }
 
@@ -504,21 +563,28 @@ std::string command_line_of(const std::vector<std::string> &argv) {
 std::string report_crash(const DataPaths &paths, const CrashFacts &facts) {
     const std::optional<CrashReport> made = make_crash_report(paths, facts);
     if (!made)
-        return "The report could not be saved in " + (paths.data / "reports").u8string() + ".";
+        return std::string(OWN_WORD("The report could not be saved.")) + "\n" + (paths.data / "reports").u8string();
     std::fprintf(stderr, "[%s] crash report saved: %s\n", kProductId, made->zip.u8string().c_str());
     if (!report::keep_link_instead(made->zip, made->url)) {
         if (!SDL_OpenURL(made->url.c_str()))
             std::fprintf(stderr, "[%s] the browser did not open: %s\n", kProductId, SDL_GetError());
         open_folder(made->zip.parent_path());
     }
-    return "Saved " + made->zip.u8string() + ". Drag it into the issue form your browser opened.";
+    return std::string(OWN_WORD("Saved. Drag it into the issue form your browser opened.")) + "\n" + made->zip.u8string();
 }
 
-void Session::show_game_stopped(int code, const std::vector<std::string> &argv) {
+std::string Session::update_button(Window &window) {
+    std::string tag = updates_.newer_tag();
+    window.set_text("update", own_format(window.language(), "Update to %s", tag.c_str()));
+    window.set_classes("update", tag.empty() ? "button hidden" : "button main");
+    return window.take_action("update") && !tag.empty() ? tag : std::string();
+}
+
+std::string Session::show_game_stopped(int code, const std::vector<std::string> &argv) {
     std::string why;
-    auto window = Window::open(kProductName, why);
+    auto window = Window::open(kProductName, player_language(paths_.data / "settings.json"), why);
     if (!window)
-        return;
+        return {};
     std::deque<std::string> tail;
     if (auto text = read_file(paths_.game_log())) {
         std::size_t at = 0;
@@ -542,10 +608,13 @@ void Session::show_game_stopped(int code, const std::vector<std::string> &argv) 
         if (window->take_action("report"))
             window->set_text("report-note", report_crash(paths_, {platform_.describe_exit(code), command_line_of(argv),
                                                                    launcher_version()}));
+        if (std::string tag = update_button(*window); !tag.empty())
+            return tag;
         if (window->take_action("close"))
             break;
         window->end_frame();
     }
+    return {};
 }
 
 Screen Session::draw(Screen screen, Window &window) {
@@ -585,7 +654,7 @@ Screen Session::draw_setup(Window &window) {
     setup_->answer(setup_->page().draw(window));
     if (setup_->finished())
         return after_setup();
-    window.set_text("version", version_line());
+    window.set_text("version", version_line(window.language()));
     std::string dots;
     for (std::size_t i = 0; setup_->page_count() > 1 && i < setup_->page_count(); i++)
         dots += i == setup_->page_number() ? "<span class=\"dot here\"></span>" : "<span class=\"dot\"></span>";
@@ -612,7 +681,9 @@ Screen Session::draw_building(Window &window) {
     }
     window.show_page("building.rml");
     if (view.total > 0) {
-        window.set_text("stage", view.stage + ": " + std::to_string(view.done) + " of " + std::to_string(view.total));
+        window.set_text("stage", own_format(window.language(), "%s: %d of %d",
+                                            own_text_in(view.stage.c_str(), window.language()), int(view.done),
+                                            int(view.total)));
         window.set_rml("bar", "<div style=\"width: " + std::to_string(view.done * 100 / view.total) + "%\"></div>");
     } else {
         window.set_text("stage", view.stage);
@@ -638,6 +709,10 @@ Screen Session::draw_build_failed(Window &window) {
     if (window.take_action("close"))
         return Screen::quit;
     window.show_page("failed.rml");
+    if (std::string tag = update_button(window); !tag.empty()) {
+        start_update(tag);
+        return Screen::updating;
+    }
     window.set_text("message", view.result ? view.result->message : "");
     window.set_rml("log", log_rml(view.tail));
     window.scroll_to_end("log");
@@ -670,9 +745,13 @@ Screen Session::draw_home(Window &window) {
         write_choices(paths_.choices(), choices_);
     }
     window.show_page("home.rml");
-    window.set_text("disc", "Disc: " + choices_.disc);
+    if (std::string tag = update_button(window); !tag.empty()) {
+        start_update(tag);
+        return Screen::updating;
+    }
+    window.set_text("disc", own_format(window.language(), "Disc: %s", choices_.disc.c_str()));
     window.set_text("updates-check", choices_.update_check ? "Check for updates: on" : "Check for updates: off");
-    window.set_text("version", version_line());
+    window.set_text("version", version_line(window.language()));
     return Screen::home;
 }
 
@@ -686,7 +765,7 @@ void Session::start_update(std::string tag) {
     update_tag_ = std::move(tag);
     update_why_.clear();
     if (!installation_) {
-        update_why_ = "This copy of Holyland cannot update itself: " + no_update_why_ + ".";
+        update_why_ = std::string(OWN_WORD("This copy of Holyland cannot update itself.")) + "\n" + no_update_why_;
         return;
     }
     std::fprintf(stderr, "[%s] updating to %s\n", kProductId, update_tag_.c_str());
@@ -695,10 +774,8 @@ void Session::start_update(std::string tag) {
 }
 
 // "12.3 MB"
-std::string megabytes(std::uint64_t bytes) {
-    char text[32];
-    std::snprintf(text, sizeof(text), "%.1f MB", (double)bytes / (1024.0 * 1024.0));
-    return text;
+std::string megabytes(std::uint64_t bytes, DiscLanguage language) {
+    return own_format(language, "%.1f MB", (double)bytes / (1024.0 * 1024.0));
 }
 
 Screen Session::draw_updating(Window &window) {
@@ -725,12 +802,16 @@ Screen Session::draw_updating(Window &window) {
         return Screen::home;
     }
     window.show_page("updating.rml");
-    window.set_text("heading", std::string("Updating to ") + kProductName + " " + update_tag_);
+    DiscLanguage language = window.language();
+    window.set_text("heading", own_format(language, "Updating to %s %s", kProductName, update_tag_.c_str()));
+    const char *stage = own_text_in(view.stage.c_str(), language);
     if (view.total_bytes > 0) {
-        window.set_text("stage", view.stage + ": " + megabytes(view.done_bytes) + " of " + megabytes(view.total_bytes));
+        window.set_text("stage", own_format(language, "%s: %s of %s", stage, megabytes(view.done_bytes, language).c_str(),
+                                            megabytes(view.total_bytes, language).c_str()));
         window.set_rml("bar", "<div style=\"width: " + std::to_string(view.done_bytes * 100 / view.total_bytes) + "%\"></div>");
     } else {
-        window.set_text("stage", view.done_bytes > 0 ? view.stage + ": " + megabytes(view.done_bytes) : view.stage);
+        window.set_text("stage", view.done_bytes > 0 ? std::string(stage) + ": " + megabytes(view.done_bytes, language)
+                                                     : std::string(stage));
         window.set_rml("bar", "");
     }
     return Screen::updating;

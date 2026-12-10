@@ -85,8 +85,9 @@ layout(set = 0, binding = 15, std430) readonly buffer WalkCluts {
 // (PCR_RECORDS: a merged run's draw, pcr_canvas.cpp's Runs, is several batches' triangles, each with its own texture
 // and sampler: the index differs within the draw, so it is nonuniformEXT there. Without it the pixels of two batches
 // that share a quad at an edge read one or the other's texture, found on RADV 2026-11-14)
-// (PCR_DRAWS_APART, the scene renderer's records: each record a draw of its own, its index the same across the draw)
-#if defined(PCR_RECORDS) && !defined(PCR_DRAWS_APART)
+// (PCR_DRAWS_APART, the scene renderer's records: each record a draw of its own, its index the same across the draw;
+// on macOS read by each pixel from its own record, without PCR_EACH_RECORD's loop: nonuniformEXT there)
+#if defined(PCR_RECORDS) && (!defined(PCR_DRAWS_APART) || defined(PCR_MOLTENVK))
 #define PCR_TABLE_AT nonuniformEXT(pc.table & 0xFFFFu)
 #define PCR_SAMPLER_AT nonuniformEXT((pc.table >> 16) & 15u)
 #else
@@ -157,6 +158,17 @@ uint trace_mask; // (main: gl_SampleMaskIn[0], read there, not in trace: MoltenV
 bool traced() {
     return pc.trace_xy != PCR_NO_TRACE && uvec2(gl_FragCoord.xy) == uvec2(pc.trace_xy & 0xFFFFu, pc.trace_xy >> 16);
 }
+
+// (PCR_MOLTENVK, the shaders as macOS's build makes them, docs/port/MACOS.md: MoltenVK's SPIR-V to Metal turns
+// gl_SampleMaskIn read in a function other than main() into Metal that does not compile (the function takes an array,
+// the call passes a number). main() reads it into pcr_sample_mask_in, and trace() reads that. Elsewhere the trace reads
+// gl_SampleMaskIn itself, as it always did.)
+#ifdef PCR_MOLTENVK
+uint pcr_sample_mask_in;
+#define PCR_SAMPLE_MASK_IN pcr_sample_mask_in
+#else
+#define PCR_SAMPLE_MASK_IN uint(gl_SampleMaskIn[0])
+#endif
 
 // (SCN_NO_TRACE, the scene renderer's shaders, which never trace: none, so that the shader writes no memory. One that
 // may write memory is shaded at every pixel its triangle covers, the GPU's early and hierarchical depth tests not let
@@ -259,7 +271,8 @@ uvec4 surface_pixel(ivec2 h, ivec2 size) {
 
 // A surface's texture read at a point (in GS texels), nearest or bilinear among the surface's own pixels
 uvec4 read_surface(vec2 uv, ivec2 size, bool linear) {
-    vec2 h = uv * vec2(pc.src_scale);
+    // (texture_uv's 1/256 of a pixel, rounded again here: uv times the scale can land a little below a whole pixel)
+    vec2 h = round(uv * vec2(pc.src_scale) * 256.0) / 256.0;
     if (!linear) {
         return surface_pixel(ivec2(floor(h)), size);
     }
@@ -297,9 +310,12 @@ vec2 texture_uv() {
     // before on whole triangles of a frame drawn back); rounded to 1/256 texel it lands on it, 2026-11-11. S/T/Q the same:
     // S/Q times the size lands on a whole texel in the menus' brightness sprite and background, which draw the buffer
     // back over itself 1:1, and the menus at 1x sat a GS pixel left of gs's, 2026-11-11. The GS's own U and V are in
-    // 1/16 texel.)
+    // 1/16 texel.) A drawn surface's texture is read in its own pixels, src_scale of them a texel: rounded to 1/256 of
+    // one of those (read_surface). 1/256 of a texel is not a whole number of them at a scale of 3 or 6, and a frame
+    // drawn back 1:1 there read the pixel before every third pixel: the menu's backdrop, 2026-11-27.)
     vec2 uv = (pc.flags & PCR_F_FST) != 0u ? PCR_STQ.xy : PCR_STQ.xy / PCR_STQ.z * size;
-    return round(uv * 256.0) / 256.0;
+    vec2 steps = src_kind() == PCR_SRC_SURFACE ? 256.0 * vec2(pc.src_scale) : vec2(256.0);
+    return round(uv * steps) / steps;
 }
 
 // (with anisotropy or the 2D mode's smooth) their change a pixel across and down, taken in main before anything is
@@ -699,6 +715,9 @@ void pcr_shade() {
 #else
 void main() {
 #endif
+#if defined(PCR_MOLTENVK) && !(defined(PCR_RECORDS) && defined(PCR_DRAWS_APART))
+    pcr_sample_mask_in = uint(gl_SampleMaskIn[0]); // (main() itself: PCR_MOLTENVK above)
+#endif
 #ifdef PCR_RECORDS
     pcr_take_record();
 #endif
@@ -833,6 +852,9 @@ void main() {
 }
 #if defined(PCR_RECORDS) && defined(PCR_DRAWS_APART)
 void main() {
+#ifdef PCR_MOLTENVK
+    pcr_sample_mask_in = uint(gl_SampleMaskIn[0]); // (PCR_MOLTENVK above)
+#endif
     PCR_EACH_RECORD(pcr_shade());
 }
 #endif

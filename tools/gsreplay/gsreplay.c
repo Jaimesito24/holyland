@@ -78,6 +78,7 @@
 #include "port/platform.h"
 #include "port/profile.h"
 #include "port/render.h"
+#include "port/signs.h"
 #include "pcr.h"
 #include "scn.h"
 
@@ -91,6 +92,7 @@ static void replay_setenv(const char *name, const char *value) {
 }
 
 int port_gs_backend_open(void);
+void port_gs_backend_close(void);
 void *port_gs_backend_context(void);
 void port_gs_backend_gif(int path, const void *data, size_t bytes);
 void port_gs_backend_read_fifo(void *dst, uint32_t qwords);
@@ -196,6 +198,20 @@ int port_reflection_clip(void) {
     return 1;
 }
 
+/* (port/platform/signs.c: a replay has no mods, so no finer sign pictures) */
+uint64_t port_sign_fingerprint(const uint8_t *indices, size_t count) {
+    (void)indices;
+    (void)count;
+    return 0;
+}
+
+int port_sign_finer(uint64_t fingerprint, const uint32_t **rgba, uint32_t *scale) {
+    (void)fingerprint;
+    (void)rgba;
+    (void)scale;
+    return 0;
+}
+
 /* (pcr.cpp's latency levers: a replay draws no pictures between, so never behind) */
 int port_interp_behind_lately(void) {
     return 0;
@@ -251,7 +267,14 @@ typedef struct {
 
 static int gs_open(const PcSettings *settings) {
     (void)settings;
-    return port_gs_backend_open();
+    if (!port_gs_backend_open()) {
+        return 0;
+    }
+    /* (its shader compiles stopped before exit unloads the driver: issue 340; this tool has one thread) */
+    if (atexit(port_gs_backend_close) != 0) {
+        fprintf(stderr, "kf4-gsreplay: atexit failed\n");
+    }
+    return 1;
 }
 
 static const Drawer gs_drawer = {"paraLLEl-GS",      gs_open,        port_gs_backend_gif, port_gs_backend_read_fifo,
@@ -401,8 +424,14 @@ static void load_capture(const char *path, Capture *c) {
             die("%s: a record runs past the end", path);
         }
         if (c->count == room) {
+            Record *grown;
+
             room = room ? room * 2 : 4096;
-            c->records = realloc(c->records, room * sizeof(Record));
+            grown = realloc(c->records, room * sizeof(Record));
+            if (grown == NULL) {
+                die("out of memory");
+            }
+            c->records = grown;
         }
         c->records[c->count].type = r.type;
         c->records[c->count].size = r.size;
@@ -412,6 +441,9 @@ static void load_capture(const char *path, Capture *c) {
         if (r.type == KF4GS_META && c->meta == NULL) {
             char *text = malloc(r.size + 1);
 
+            if (text == NULL) {
+                die("out of memory");
+            }
             memcpy(text, c->body + at - r.size, r.size);
             text[r.size] = 0;
             c->meta = text;
@@ -423,6 +455,13 @@ static void load_capture(const char *path, Capture *c) {
     if (c->meta == NULL) {
         c->meta = "";
     }
+}
+
+static void free_capture(Capture *c) {
+    free(c->body);
+    free(c->records);
+    free((char *)c->meta);
+    memset(c, 0, sizeof(*c));
 }
 
 static long long meta_int(const Capture *c, const char *key, long long fallback) {
@@ -566,6 +605,15 @@ typedef struct {
     } *events;
     size_t event_count, event_room;
 } Gif;
+
+static void free_gif(Gif *g) {
+    free(g->draws);
+    free(g->vertices);
+    free(g->events);
+    g->draws = NULL;
+    g->vertices = NULL;
+    g->events = NULL;
+}
 
 static void add_event(Gif *g, uint32_t kind, uint64_t a, uint64_t b, uint64_t c, uint64_t d) {
     if (g->event_count == g->event_room) {
@@ -1116,13 +1164,16 @@ static void gs_gif(Run *r, int path, const void *data, size_t bytes) {
 
 /* Hands a transfer to the GS, read as it goes; split after each draw that something waits for */
 static void send(Run *r, uint32_t record, int path, const void *data, size_t bytes) {
-    const uint64_t *q = data;
+    const uint8_t *bytes_in = data;
     size_t n = bytes / 16, k, start = 0;
 
     r->gif.record = record;
     for (k = 0; k < n; k++) {
+        uint64_t q[2]; /* (a capture's records are only 4-byte aligned) */
+
+        memcpy(q, bytes_in + k * 16, sizeof(q));
         r->gif.qword = (uint32_t)k;
-        gif_qword(&r->gif, (uint32_t)path, q + k * 2);
+        gif_qword(&r->gif, (uint32_t)path, q);
         if (r->gif.closed >= 0) {
             long index = r->gif.closed;
 
@@ -1228,12 +1279,16 @@ static size_t packet_vertices(const void *data, size_t bytes, Vertex *out, size_
     memset(&scratch, 0, sizeof(scratch));
     scratch.closed = -1;
     for (k = 0; k < n; k++) {
-        gif_qword(&scratch, 1, (const uint64_t *)data + k * 2);
+        uint64_t q[2]; /* (a capture's records are only 4-byte aligned) */
+
+        memcpy(q, (const uint8_t *)data + k * 16, sizeof(q));
+        gif_qword(&scratch, 1, q);
     }
     count = scratch.vertex_count < room ? scratch.vertex_count : room;
-    memcpy(out, scratch.vertices, count * sizeof(Vertex));
-    free(scratch.vertices);
-    free(scratch.draws);
+    if (count > 0) {
+        memcpy(out, scratch.vertices, count * sizeof(Vertex));
+    }
+    free_gif(&scratch);
     return scratch.vertex_count;
 }
 
@@ -1846,15 +1901,17 @@ int main(int argc, char **argv) {
                    spot.sub_x, spot.sub_y);
         }
         run.frame.rgba = malloc(sizeof(uint32_t) * PORT_GS_FRAME_PIXELS);
+        if (run.frame.rgba == NULL) {
+            die("out of memory");
+        }
     }
     if (show_info && !list && !run.render && vertices < 0 && compare_file == NULL && run.mode == MODE_GIF) {
+        free_capture(&capture);
         return 0;
     }
     for (i = 0; i < repeat; i++) {
         if (i > 0) {
-            free(run.gif.draws);
-            free(run.gif.events);
-            free(run.gif.vertices);
+            free_gif(&run.gif);
         }
         if (run.pixel && run.drawer->vram == NULL) {
             pcr_debug_trace_draw(0);
@@ -1923,7 +1980,15 @@ int main(int argc, char **argv) {
         b.mode = compare_mode >= 0 ? compare_mode : run.mode;
         run_capture(&b);
         compare(&run, &b, limit);
+        free_gif(&b.gif);
+        free(b.frame.rgba);
+        if (compare_file != NULL) {
+            free_capture(&other);
+        }
     }
     fflush(stdout);
+    free_gif(&run.gif);
+    free(run.frame.rgba);
+    free_capture(&capture);
     return 0;
 }

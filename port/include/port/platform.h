@@ -22,6 +22,8 @@ int kf4_game_main(void);
 /* What the command line asked for (port/platform/main_host.c). */
 typedef struct {
     const char *disc;        /* --disc: the disc image (.iso) or the extracted disc's folder */
+    const char *language;    /* --language or the settings' Language: "fr" (NULL or "": the system's, else English) */
+    int language_forced;     /* --language was given: the settings leave it alone */
     const char *input;       /* --input: a pad script (port/sdk/libpad.c) instead of SDL */
     const char *log;         /* --log: the per-frame state log ("-" for stderr) */
     const char *host_dir;    /* --host-dir: where host0: files go (default: the current directory) */
@@ -89,7 +91,7 @@ typedef struct {
     /* --scene-depth: how the scene renderer keeps the 3D's depth (PORT_SCENE_DEPTH_*, port/scene_depth.h), from the
        next start: it
        chooses the depth's format, shaders and pipelines as the renderer opens. Developers' KF4_SCN_DEPTH=gpu and
-       KF4_SCN_SETTLE=0|nearer override it. */
+       KF4_SCN_SETTLE=0 override it. */
     int scene_depth;
     int scene_depth_forced;
     /* --native-layer-z: how the renderer keeps and tests the 3D's Z (GSN_LAYER_Z_*, gsn.h:
@@ -157,6 +159,9 @@ typedef struct {
        WxH: dumps write the picture as a window of that size shows it */
     int present_scaling;
     float present_sharpen;
+    /* --screen-shader: the CRT shader this run draws with (port_video_screen_shader), whatever settings.json says
+       (-1: the settings') */
+    int screen_shader;
     int dump_present_width, dump_present_height;
     int frame_rate_forced;   /* --frame-rate: this run's, whatever settings.json says */
     /* --draw-distance (port_draw_distance(), port/include/port/host.h): how much further the game
@@ -203,6 +208,8 @@ typedef struct {
     int turn_speed;
     /* the smith restores and upgrades at once (port_instant_smith()); settings.json's mods.instant_smith, off by default */
     int instant_smith;
+    /* the smith's Receive lists every item he holds, with the time left (port_smith_jobs()); mods.smith_jobs, off by default */
+    int smith_jobs;
     /* how much faster an enemy's attack turns at you before it strikes (port_attack_tracking_scale()): in hundredths,
        100 the PS2's, or PORT_ATTACK_TRACKING_AUTO; settings.json's mods.attack_tracking, 100 by default */
     int attack_tracking;
@@ -240,9 +247,14 @@ typedef struct {
        default; settings.json display.reflection_clip, live from the player menu's Graphics tab */
     int reflection_clip;
     int reflection_clip_forced; /* --reflection-clip: this run's, whatever settings.json says */
+    /* --arachnophobia (port_arachnophobia(), port/include/port/host.h): the spiders drawn without legs, white, smiling
+       and silent; off by default; settings.json display.arachnophobia, live from the player menu's Graphics tab */
+    int arachnophobia;
+    int arachnophobia_forced; /* --arachnophobia: this run's, whatever settings.json says */
     const char *dump_frames; /* --dump-frames: the vblanks whose picture is written, "N,N,..." */
     const char *dump_dir;    /* --dump-dir: where they go (default: the current directory) */
     const char *saves;       /* --saves: the save folder (port/include/port/save_files.h), or "none" */
+    const char *mods;        /* --mods: the mods folder (port/include/port/mods.h), or "none" */
     const char *record_input; /* --record-input: write the live pad as a pad script */
     int clock_fixed;         /* --clock: the disc drive's clock is fixed (clock_fields), not the host's */
     const char *audio_dump;  /* --audio-dump: write the sound as a WAV file */
@@ -285,6 +297,12 @@ PortFiber *port_fiber_create(size_t stack_size, void (*entry)(void *), void *arg
 void port_fiber_delete(PortFiber *fiber);
 /* Saves the running fiber in from and runs to. */
 void port_fiber_switch(PortFiber *from, PortFiber *to);
+
+#ifdef __APPLE__
+/* macOS: gives Granite and SDL the one Vulkan library to load (port/platform/vulkan_library_macos.c); main calls
+   it before either loads Vulkan */
+void port_vulkan_choose_library(void);
+#endif
 
 /* ---- The EE's integer division (port/platform/int_divide.c) --------------------------------
    INT_MIN / -1 gives INT_MIN and remainder 0, as the EE's DIV does, where x86's IDIV traps; a division
@@ -489,7 +507,8 @@ void port_gs_set_native_2d(int mode);
 void port_gs_set_font(int font);
 /* The controller's buttons the menus show (port_options.glyphs, GSN_GLYPHS_*), from the next vblank */
 void port_gs_set_glyphs(int glyphs);
-/* The keys bound to the face buttons changed: the keyboard's buttons drawn again with them (main thread) */
+/* The bindings of the face buttons changed: the keyboard's and the controllers' buttons drawn again with them (main
+   thread) */
 void port_gs_glyph_keys_changed(void);
 /* The device the player uses changed (port_controls_device): with PORT_GLYPHS_AUTO, its buttons drawn (main thread) */
 void port_gs_glyph_device_changed(void);
@@ -636,6 +655,9 @@ int port_video_scaling(void);
    the best scaling (0 x 0: none) */
 void port_gs_present_scale(int width, int height, float sharpen);
 float port_video_sharpen(void);
+/* The screen shader the picture is drawn with: PORT_SCREEN_, port/include/port/screen_shader.h (the settings', or
+   --screen-shader) */
+int port_video_screen_shader(void);
 /* the refresh rate of the window's screen (Hz), 0 when not known (no window) */
 int port_video_refresh_rate(void);
 /* (the game's thread) the game's SDL_Window, NULL with none (headless, or before port_video_init) */
@@ -656,6 +678,9 @@ double port_video_vblanks_at(double wall_s);
 /* Any thread: the wall time (port_wall_seconds) the window shows a picture handed over in time, by its tag; 0 while
    the vblanks' times are not known */
 double port_video_picture_due_s(uint64_t tag);
+/* Any thread: 1 when each picture is shown as soon as it is drawn, none left out for being late (above 60 pictures a
+   second; KF4_DRAW_WHEN_READY=0: not, each held to a time chosen for it as before): port/platform/video.c */
+int port_video_draw_when_ready(void);
 /* 1 in a --headless run with KF4_PRESENT_SIM (a test of the window's pacing, with nothing drawn) */
 int port_video_simulated(void);
 /* 1 while the window is the Vulkan presenter's, which takes the renderer's picture as an image */
@@ -688,9 +713,25 @@ void port_video_counter_draw(void (*fill)(void *context, int x, int y, int width
    The user's own disc, as an ISO 9660 image or as the folder it was extracted to, read by sector
    number as the drive reads it. */
 #define DISC_SECTOR_SIZE 2048u
-void port_disc_open(const char *path);
+/* Opens the disc and chooses the data archive to play from (port/include/port/disc_release.h): the one in
+   `language` ("fr"; NULL or "" for the default), else English, else the disc's first. Stops the program when the
+   path is not King's Field IV's disc. */
+void port_disc_open(const char *path, const char *language);
+/* What port_disc_open found, for the log, the settings and the problem report */
+typedef struct {
+    const char *boot;       /* SYSTEM.CNF's BOOT2 file: "SLES_509.20" ("" when it names none) */
+    const char *serial;     /* the release's product code: "SLES-50920" ("" for one Holyland does not know) */
+    const char *region;     /* "European" ("" likewise) */
+    unsigned languages;     /* the languages its archives hold: bit (1 << DiscLanguage) each */
+    int language;           /* the DiscLanguage played */
+} PortDiscInfo;
+const PortDiscInfo *port_disc_info(void);
+/* The disc and language played, as the redrawn pictures' tables name them (port/gs/shared/button_pictures_data.h and the like, made by
+   tools/make_*_pictures.py): the serial and the language's code, "SLES-50920 de" ("SLUS-20318 en" for the USA disc) */
+const char *port_disc_played(void);
 /* Finds a file by its ISO 9660 path ("\DATA\KF4.DAT;1", any case, the version optional):
-   1 and its first sector and size, or 0. */
+   1 and its first sector and size, or 0. The game's own paths read the chosen archive's files: "\DATA\KF4.DAT"
+   is the archive ("\DATA\KF4_FRA.DAT"), its movies the language's ("\DATA\KF4OP_F.PSS"). */
 int port_disc_find(const char *path, uint32_t *lsn, uint32_t *size);
 /* Finds a member of KF4.DAT by its name ("097.map", any case): 1 and its first sector and size, or 0. */
 int port_disc_find_member(const char *name, uint32_t *lsn, uint32_t *size);
@@ -698,6 +739,10 @@ int port_disc_find_member(const char *name, uint32_t *lsn, uint32_t *size);
 int port_disc_read(uint32_t lsn, uint32_t sectors, void *buffer);
 /* The name of the file a sector belongs to, for the log (NULL: none). */
 const char *port_disc_name_at(uint32_t lsn, uint32_t *first_lsn);
+/* Replaces a member of KF4.DAT ("font.txc", "param/item_nam.prm") with new contents, kept in memory and read
+   at sectors past the disc's end; KF4.DAT's table, read by the game, is changed to point there. The data is
+   copied. 1, or 0 when there is no such member. A second call for the same member replaces the first. */
+int port_disc_replace_member(const char *name, const void *data, uint32_t size);
 
 /* ---- The log --------------------------------------------------------------------------------
    port_log writes one line to the state log (--log), port_event the same with the vblank count,

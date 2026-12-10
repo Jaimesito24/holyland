@@ -22,13 +22,15 @@
 
 extern "C" {
 #include "port/hud_layout.h"
+#include "port/own_text.h"
+#include "port/hud_fade.h"
 #include "port/platform.h"
 #include "port/stats.h"
 }
 
 namespace {
 
-const char *const ailment_names[6] = {"Poison", "Paralysis", "Darkness", "Curse", "Slow", "Magic seal"};
+const char *const ailment_names[6] = {OWN_WORD("Poison"), OWN_WORD("Paralysis"), OWN_WORD("Darkness"), OWN_WORD("Curse"), OWN_WORD("Slow"), OWN_WORD("Magic seal")};
 // each ailment in the colour of what it does: poison's green tint, the curse's purple, slow's white
 // (Player_UpdateScreenTints), the dark, the held body, the sealed magic
 const ImVec4 ailment_colours[6] = {
@@ -133,7 +135,7 @@ void stats_timers_step(const PortStatsSnapshot &s) {
                 continue;
             Row r;
             r.key = ailment_names[i];
-            r.name = ailment_names[i];
+            r.name = port_own_text(ailment_names[i]);
             // timed_flags wear by ailment_wear_thirds / 3 a frame (Demon Armor, Purity Amulet)
             r.left = s.ailment_frames[i] * 3 / thirds;
             r.fraction = share(r.key, s.ailment_frames[i], next);
@@ -179,7 +181,8 @@ bool stats_timers_wanted() {
 }
 
 void stats_timers_draw(int x, int y, int width, int height) {
-    if (alpha <= 0.01f || rows.empty() || !port_stats_options.on || !port_stats_options.timers)
+    const float shown = alpha * port_hud_fade_alpha(); // (fades with the HUD)
+    if (shown <= 0.01f || rows.empty() || !port_stats_options.on || !port_stats_options.timers)
         return;
     float box[4], opacity;
     int corner;
@@ -265,22 +268,22 @@ void stats_timers_draw(int x, int y, int width, int height) {
     ImDrawList *dl = ImGui::GetBackgroundDrawList();
     float round = side * 0.04f;
     // the minimap's look: its dark square and its gold frame
-    dl->AddRectFilled(ImVec2(x0, top), ImVec2(x0 + w, top + h), colour(ImVec4(10 / 255.0f, 9 / 255.0f, 8 / 255.0f, 0.75f * opacity / 0.85f), alpha),
+    dl->AddRectFilled(ImVec2(x0, top), ImVec2(x0 + w, top + h), colour(ImVec4(10 / 255.0f, 9 / 255.0f, 8 / 255.0f, 0.75f * opacity / 0.85f), shown),
                       round);
-    dl->AddRect(ImVec2(x0, top), ImVec2(x0 + w, top + h), colour(ImVec4(200 / 255.0f, 180 / 255.0f, 130 / 255.0f, 0.8f), alpha), round, 0,
+    dl->AddRect(ImVec2(x0, top), ImVec2(x0 + w, top + h), colour(ImVec4(200 / 255.0f, 180 / 255.0f, 130 / 255.0f, 0.8f), shown), round, 0,
                 1.5f);
     float ty = top + pad - std::floor(size * 0.05f);
     char value[32];
     for (const Row &r : rows) {
         std::snprintf(value, sizeof(value), "%d s", (r.left + PORT_STATS_GAME_FPS - 1) / PORT_STATS_GAME_FPS);
         float l = x0 + pad, rt = x0 + w - pad;
-        text(dl, size, ImVec2(l, ty), r.colour, alpha, r.name.c_str());
-        text(dl, size, ImVec2(std::floor(rt - text_width(size, value)), ty), colour_seconds, alpha, value);
+        text(dl, size, ImVec2(l, ty), r.colour, shown, r.name.c_str());
+        text(dl, size, ImVec2(std::floor(rt - text_width(size, value)), ty), colour_seconds, shown, value);
         float by = std::floor(ty + size * 1.12f);
         float f = std::min(1.0f, std::max(0.0f, r.fraction));
-        dl->AddRectFilled(ImVec2(l, by), ImVec2(rt, by + bar_h), colour(ImVec4(1, 1, 1, 0.12f), alpha));
+        dl->AddRectFilled(ImVec2(l, by), ImVec2(rt, by + bar_h), colour(ImVec4(1, 1, 1, 0.12f), shown));
         dl->AddRectFilled(ImVec2(l, by), ImVec2(l + std::floor((rt - l) * f), by + bar_h),
-                          colour(ImVec4(r.bar.x, r.bar.y, r.bar.z, 0.85f), alpha));
+                          colour(ImVec4(r.bar.x, r.bar.y, r.bar.z, 0.85f), shown));
         ty += pitch;
     }
 }

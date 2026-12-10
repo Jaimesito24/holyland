@@ -26,10 +26,12 @@
 #include <cstring>
 #include <iterator>
 #include <mutex>
+#include <filesystem>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
+#include <thread>
 
 #include "emulator_saves.hpp"
 #include "game_menu_art.hpp"
@@ -40,6 +42,7 @@
 #include "profiler_charts.hpp"
 #include "profiler_overlay.hpp"
 #include "rows_rml.hpp"
+#include "disc_choice.hpp"
 #include "settings_rows.hpp"
 #include "setup_model.hpp"
 #include "setup_view.hpp"
@@ -49,6 +52,11 @@
 #include "ui_ties.hpp"
 
 #include "../overlay/update_badge.h"
+
+#include "port/game_restart.h"
+#include "port/own_text.h"
+#include "port/mod_api.h" // the mods' pages (modding/include/holyland_mod.h)
+#include "port/mod_link_request.hpp"
 
 extern "C" {
 #include "port/controls.h"
@@ -99,7 +107,7 @@ std::string building_now() {
         return {};
     }
     char text[64];
-    std::snprintf(text, sizeof(text), "Preparing shaders... %d%%", done * 100 / total);
+    std::snprintf(text, sizeof(text), port_own_text("Preparing shaders... %d%%"), done * 100 / total);
     return text;
 }
 
@@ -166,6 +174,7 @@ struct Menu {
     // what each part of the page was last given, so RmlUi lays out again only what changed
     std::string tabs_rml, heading_rml, version_rml, rows_rml, help_rml, prompts_rml, hint_rml, notice_rml, building_rml;
     bool body_setup = false; // the document's body.setup, as last set
+    bool body_no_help = false; // body.no-help (a page with an intro in place of the help column), as last set
     int scrolled_row = -2; // the row last scrolled into view
     bool scroll_wanted = false;
     Device device = Device::keyboard;
@@ -183,6 +192,10 @@ struct Menu {
     // the window's pixels for each of SDL's window units (a HiDPI screen: 2)
     float pixels_per_unit = 1.0f;
     bool drawn = false;
+    uint64_t next_link_look_ms = 0; // when to look for a mods site's link next (take_mod_link)
+    // the menus' thread (HL_THREAD_UI): the one that made the RmlUi context and draws it. Above 60 pictures a second
+    // the pictures' thread (kf4-between) asks port_player_ui_visible too, and must not run the mods' poll (issue 352)
+    std::thread::id thread;
 };
 Menu menu;
 
@@ -222,8 +235,8 @@ void use_pad(SDL_JoystickID id) {
 }
 
 void set_open(bool open) {
-    if (open == menu.open || !menu.ready) {
-        return;
+    if (open == menu.open || !menu.ready || (open && port_mod_page_open() != nullptr)) {
+        return; // (a mod's page is open: the menu waits for it to close)
     }
     menu.open = open;
     menu.hint = {}; // (the menu was found: the hint has done its job for this run)
@@ -242,6 +255,7 @@ void set_open(bool open) {
         menu.scrolled_row = -2;
     } else {
         menu.pad_held = -1;
+        ui::mods_tab_closed();
         port_settings_save();
     }
 }
@@ -267,8 +281,27 @@ void play_cue() {
 }
 
 // F1, L3 + R3 or Start: the menu opened or closed, with its sound
+void follow_mods_tab(); // (below)
+
+// The menu closing with mod changes waiting for a restart, not yet asked about: Restart Holyland? on the Mods tab
+// instead (true), the menu left open
+bool restart_asked_instead() {
+    int mods = menu.rows.tab_of("mods");
+    if (menu.in_setup || mods < 0 || !ui::mods_tab_restart_due()) {
+        return false;
+    }
+    menu.model.click_tab(mods);
+    ui::mods_tab_ask_restart();
+    follow_mods_tab();
+    return true;
+}
+
 void toggle_open(bool open) {
     if (open == menu.open || !menu.ready) {
+        return;
+    }
+    if (!open && restart_asked_instead()) {
+        port_menu_sound(PORT_MENU_SOUND_CONFIRM);
         return;
     }
     set_open(open);
@@ -277,9 +310,57 @@ void toggle_open(bool open) {
 
 void apply(ui::MenuResult result) {
     menu.scroll_wanted = true;
-    if (result == ui::MenuResult::close) {
+    if (result == ui::MenuResult::close && !restart_asked_instead()) {
         set_open(false);
     }
+}
+
+bool on_mods_tab() {
+    return std::string_view(menu.rows.tab(menu.model.tab()).id) == "mods";
+}
+
+// The Mods tab changed view (a mod's page opened, a package installed): the focus on the row it names, else its first
+void follow_mods_tab() {
+    int action = -1;
+    int keys = menu.rows.tab_of("keys");
+    if (ui::mods_tab_take_jump(&action) && keys >= 0) { // a mod's key: its row in Key Bindings
+        play_cue();
+        menu.model.open_at(keys);
+        for (int row = 0; row < menu.rows.row_count(keys); row++) {
+            if (menu.rows.row(keys, row).action == action) {
+                menu.model.point_at_row(row);
+            }
+        }
+        menu.model.take_cue();
+        menu.scrolled_row = -2;
+        menu.scroll_wanted = true;
+    }
+    if (!on_mods_tab()) {
+        ui::mods_tab_leave(); // (a page left by moving to another tab: the list when it comes back)
+        return;
+    }
+    int focus = -1;
+    if (!ui::mods_tab_take_changed(&focus)) {
+        return;
+    }
+    play_cue(); // (the press's own sound, before the refocus makes a move's)
+    menu.model.open_at(menu.model.tab());
+    if (focus >= 0) {
+        menu.model.point_at_row(focus);
+    }
+    menu.model.take_cue();
+    menu.scrolled_row = -2;
+    menu.scroll_wanted = true;
+}
+
+// Back on a mod's page or a package's: the Mods list, not the menu closed
+bool mods_back(ui::MenuInput input) {
+    if (input != ui::MenuInput::back || menu.model.list_open() || port_controls_listening(nullptr, nullptr) ||
+        !on_mods_tab() || !ui::mods_tab_back()) {
+        return false;
+    }
+    port_menu_sound(PORT_MENU_SOUND_BACK);
+    return true;
 }
 
 // The setup, from its first page; again: from the menu (Cancel puts back what was there)
@@ -306,6 +387,10 @@ void end_setup() {
     port_settings_changed();
     menu.model.open_at(0);
     set_open(false);
+    if (ui::language_restart_due()) {
+        std::fprintf(stderr, "[ui] setup chose another of the disc's languages: starting again in it\n");
+        ui::language_restart(); // (on the chosen language's disc; the settings saved first; does not return)
+    }
 }
 
 // Edit HUD Layout chosen: the menu closes and the editor asks the game to hold for it
@@ -323,7 +408,10 @@ void press(ui::MenuInput input) {
         }
         return;
     }
-    apply(menu.model.press(input));
+    if (!mods_back(input)) {
+        apply(menu.model.press(input));
+    }
+    follow_mods_tab();
     if (menu.setup_wanted) {
         start_setup(ui::SetupStart::again);
     }
@@ -432,6 +520,7 @@ void PointerEvents::ProcessEvent(Rml::Event &event) {
     } else {
         menu.model.click_row(-1); // outside the rows: closes an open list
     }
+    follow_mods_tab();
     if (menu.setup_wanted) {
         start_setup(ui::SetupStart::again);
     }
@@ -474,16 +563,46 @@ std::string tabs_rml() {
     return out;
 }
 
+// The section's title; on a page whose rows share one help (SettingTab::intro), that help under it, and a line for
+// what the help column would have said of the focused row beyond it: its own help (Reset to Defaults) or that it was
+// changed. The line is always there, so the rows do not move as the focus does.
 std::string heading_rml() {
+    const ui::SettingTab &tab = menu.rows.tab(menu.model.tab());
     std::string out;
-    escaped(out, menu.rows.tab(menu.model.tab()).name);
+    escaped(out, tab.title != nullptr ? tab.title() : tab.name);
+    if (tab.intro == nullptr) {
+        return out;
+    }
+    std::string_view intro = tab.intro;
+    out += "<intro>";
+    for (char c : intro) {
+        if (c == '\n') {
+            out += ' '; // (the help's paragraphs run on as one)
+        } else {
+            escaped(out, std::string_view(&c, 1));
+        }
+    }
+    out += "</intro><intro class=\"row-help\">";
+    int row = menu.model.row();
+    if (row >= 0) {
+        const ui::SettingRow &r = menu.rows.row(menu.model.tab(), row);
+        if (r.help != nullptr && r.help[0] != 0 && std::string_view(r.help) != intro) {
+            escaped(out, r.help);
+        } else if (menu.rows.changed_from_default(menu.model.tab(), row)) {
+            out += "Changed from the default.";
+        }
+    }
+    out += "</intro>";
     return out;
 }
 
 std::string version_rml() {
     std::string out;
     if (update_badge_due()) {
-        out += "<update>An update is out: Sound &amp; Menu</update>";
+        // (the section with the Update rows)
+        out += "<update>";
+        escaped(out, port_own_text("An update is out: General"));
+        out += "</update>";
     }
     escaped(out, update_badge_version_line());
     return out;
@@ -510,7 +629,7 @@ std::string prompts_rml() {
     std::string back = input_rml(PadButton::east, "Escape");
     std::string sections = input_rml(PadButton::left_shoulder, "Q") + input_rml(PadButton::right_shoulder, "E");
     if (port_controls_listening(nullptr, nullptr)) {
-        prompt(out, "", menu.model.slot() == BINDING_PAD_SLOT ? "Press a controller button" : "Press a key or mouse button");
+        prompt(out, "", menu.model.slot() >= BINDING_PAD_SLOT ? "Press a controller button" : "Press a key or mouse button");
         prompt(out, key_rml("Delete"), "Clear");
         prompt(out, key_rml("F1"), "Cancel");
         return out;
@@ -533,9 +652,9 @@ std::string prompts_rml() {
     }
     prompt(out, up_down, "Move");
     prompt(out, left_right, "Change");
-    prompt(out, confirm, "Select");
+    prompt(out, confirm, "Confirm");
     prompt(out, sections, "Sections");
-    prompt(out, back, "Close");
+    prompt(out, back, on_mods_tab() && ui::mods_tab_in_page() ? "Back" : "Close");
     return out;
 }
 
@@ -569,7 +688,7 @@ std::string setup_prompts_rml() {
     if (!last) {
         prompt(out, left_right, "Change");
     }
-    prompt(out, confirm, "Select");
+    prompt(out, confirm, "Confirm");
     if (!last) {
         prompt(out, input_rml(PadButton::start, "E"), "Next");
     }
@@ -615,7 +734,17 @@ void write_page() {
         menu.document->SetClass("setup", menu.in_setup);
         menu.body_setup = menu.in_setup;
     }
+    // (kf4.rcss: a page with an intro has no help column, the rows take its width)
+    bool no_help = !menu.in_setup && menu.rows.tab(menu.model.tab()).intro != nullptr;
+    if (menu.body_no_help != no_help) {
+        menu.document->SetClass("no-help", no_help);
+        menu.body_no_help = no_help;
+    }
     set_part("version", menu.version_rml, version_rml());
+    ui::disc_choice_poll(); // (a disc chosen in the file chooser: checked and added)
+    if (!menu.in_setup && ui::mods_tab_poll()) {
+        follow_mods_tab(); // (a package chosen in the file chooser: its page)
+    }
     if (menu.in_setup) {
         menu.emulator_saves->update(); // (a card chosen with the file chooser: its saves join the page)
         set_part("tabs", menu.tabs_rml, ui::setup_steps_rml(menu.setup));
@@ -945,6 +1074,58 @@ bool setup_due_now() {
     return ui::setup_due(port_settings.setup_version, forced != nullptr && std::strcmp(forced, "1") == 0);
 }
 
+// A file dropped on the window: a mod package's install page on the Mods tab, the menu opened for it
+void offer_dropped(const char *path) {
+    std::fprintf(stderr, "[ui] a file dropped on the window: %s\n", path);
+    int mods = menu.rows.tab_of("mods");
+    if (mods < 0) {
+        return;
+    }
+    if (!menu.open) {
+        toggle_open(true);
+    }
+    menu.model.click_tab(mods);
+    ui::mods_tab_offer(path);
+    follow_mods_tab();
+}
+
+// A link from the mods site: the Mods tab gets the mod, the menu opened for it
+void offer_link(const std::string &link) {
+    int mods = menu.rows.tab_of("mods");
+    if (mods < 0) {
+        return;
+    }
+    if (!menu.open) {
+        toggle_open(true);
+    }
+    menu.model.click_tab(mods);
+    ui::mods_tab_offer_link(link.c_str());
+    follow_mods_tab();
+}
+
+std::filesystem::path data_folder() {
+    const char *data = port_data_dir();
+    return std::filesystem::path(reinterpret_cast<const char8_t *>(data != nullptr ? data : ""));
+}
+
+// A link the launcher handed over (port/include/port/mod_link_request.hpp), looked for once a second once play has
+// begun, while the setup does not show
+void take_mod_link() {
+    if (!menu.ready || menu.in_setup || menu.hint.waiting || port_mod_page_open() != nullptr) {
+        return;
+    }
+    uint64_t now = SDL_GetTicks();
+    if (now < menu.next_link_look_ms) {
+        return;
+    }
+    menu.next_link_look_ms = now + 1000;
+    // (claimed again until it is had: after a restart on Windows the game before may hold it for a moment)
+    port::game_running_claim(data_folder());
+    if (std::optional<std::string> link = port::mod_link_request_take(data_folder())) {
+        offer_link(*link);
+    }
+}
+
 void quit() {
     if (!menu.ready) {
         return;
@@ -965,6 +1146,8 @@ extern "C" void port_player_ui_init(void *sdl_window) {
         return;
     }
     menu.window = static_cast<SDL_Window *>(sdl_window);
+    menu.thread = std::this_thread::get_id();
+    menu.system.set_language(port_own_language()); // (the disc is open)
     Rml::SetSystemInterface(&menu.system);
     Rml::SetFileInterface(&menu.files);
     menu.recorder.set_images(&menu.images);
@@ -989,7 +1172,12 @@ extern "C" void port_player_ui_init(void *sdl_window) {
     menu.profiler.load(*menu.context); // (without it, no profiler; the menu all the same)
     menu.hud_editor.load(*menu.context); // (without it, no HUD layout editor; the menu all the same)
     menu.model.open_at(0);
+    ui::mods_tab_start(); // the Mods tab from the mod list (port/ui/mods_rows.cpp)
     menu.ready = true;
+    // the launcher hands a mods site's link to this game, not a new one (port/include/port/mod_link_request.hpp)
+    if (!port::game_running_claim(data_folder())) {
+        std::fprintf(stderr, "[ui] another Holyland is running: mods site links go to it\n");
+    }
     // the setup's tables against the menu's rows (setup_pages.hpp)
     std::string problems = ui::setup_problems(ui::find_setting_row);
     if (!problems.empty()) {
@@ -1022,6 +1210,13 @@ extern "C" int port_player_ui_event(const void *sdl_event) {
         menu.document->PullToFront(); // (the menu stays over the profiler)
         return 1;
     }
+    if (port_mod_page_open() != nullptr) { // a mod's page has the keys while it is open (the menu stays closed)
+        if (event.type == SDL_EVENT_KEY_DOWN && event.key.scancode == SDL_SCANCODE_F1) {
+            return 1;
+        }
+        SDL_Event copy = event;
+        return port_mod_event(HL_EVENT_UI_INPUT, &copy) || is_input(event.type);
+    }
     if (event.type == SDL_EVENT_KEY_DOWN && event.key.scancode == SDL_SCANCODE_F1) {
         if (!event.key.repeat && !menu.in_setup) { // (the setup closes from its own pages only)
             menu.device = Device::keyboard;
@@ -1030,6 +1225,10 @@ extern "C" int port_player_ui_event(const void *sdl_event) {
         return 1;
     }
     if (pad_chord(event)) {
+        return 1;
+    }
+    if (event.type == SDL_EVENT_DROP_FILE && event.drop.data != nullptr && !menu.in_setup) {
+        offer_dropped(event.drop.data);
         return 1;
     }
     if (!menu.open) {
@@ -1100,13 +1299,43 @@ extern "C" int port_player_ui_ready(void) {
 }
 
 extern "C" int port_player_ui_open(void) {
-    return menu.ready && menu.open;
+    return menu.ready && (menu.open || port_mod_page_open() != nullptr);
+}
+
+extern "C" int port_player_ui_pauses(void) {
+    return menu.ready && menu.open; // (a mod's page keeps the game running: the mod holds the world if it wants)
+}
+
+// The mods are asked each picture whether their pages open (HL_EVENT_UI_POLL), once a vblank, and only on the menus'
+// thread: a mod loads and shows its RmlUi pages there, and RmlUi and its fonts are that thread's alone
+void poll_mods() {
+    static uint64_t polled = UINT64_MAX;
+    if (!menu.ready || std::this_thread::get_id() != menu.thread || polled == port_vblank_count()) {
+        return;
+    }
+    polled = port_vblank_count();
+    HlUiPoll poll = {menu.open ? 1 : 0};
+    port_mod_event(HL_EVENT_UI_POLL, &poll);
 }
 
 extern "C" int port_player_ui_visible(void) {
+    poll_mods();
     // (a hint waiting for the start of play: port_player_ui_draw watches for it)
     return menu.ready && (menu.open || menu.hint.waiting || hint_opacity() > 0.0f || !notice_now().empty() ||
-                          !building_now().empty() || menu.profiler.shown() || menu.hud_editor.busy());
+                          !building_now().empty() || menu.profiler.shown() || menu.hud_editor.busy() ||
+                          port_mod_page_open() != nullptr);
+}
+
+extern "C" void *port_player_ui_context(void) {
+    return menu.ready ? menu.context : nullptr;
+}
+
+extern "C" int port_player_ui_menu_open(void) {
+    return menu.ready && menu.open;
+}
+
+extern "C" float port_player_ui_scale(void) {
+    return menu.pixels_per_unit;
 }
 
 extern "C" int port_player_ui_show(const char *tab_id) {
@@ -1144,6 +1373,7 @@ extern "C" int port_player_ui_show(const char *tab_id) {
         if (port_controls_listening(nullptr, nullptr)) {
             port_controls_listen_cancel();
         }
+        ui::mods_tab_leave(); // (each picture from the Mods list)
         menu.model.open_at(tab);
     }
     static const char *const names[] = {"up", "down", "left", "right", "confirm", "back", "next", "previous", "clear"};
@@ -1230,6 +1460,11 @@ extern "C" int port_player_ui_setup_open(void) {
     return menu.ready && menu.open && menu.in_setup;
 }
 
+extern "C" void port_player_ui_vblank(void) {
+    poll_mods(); // (each vblank on the menus' thread, before its picture is drawn, whichever thread shows pictures)
+    take_mod_link();
+}
+
 extern "C" void port_player_ui_draw(int width, int height) {
     menu.drawn = false;
     if (!port_player_ui_visible() || width <= 0 || height <= 0) {
@@ -1259,19 +1494,29 @@ extern "C" void port_player_ui_draw(int width, int height) {
     menu.recorder.begin_frame(width, height);
     menu.context->SetDimensions(Rml::Vector2i(width, height));
     menu.context->SetDensityIndependentPixelRatio(dp);
-    show_state(hint_opacity());
     menu.profiler.update();
     if (menu.hud_editor.busy()) {
         menu.hud_editor.update(width, height);
     }
-    if (menu.open) {
-        pad_repeat();
-        play_cue();
-        watch_listening();
-        write_page();
+    HlUiSize size = {width, height};
+    bool page = port_mod_page_open() != nullptr;
+    if (page) { // a mod's page, the menu hidden under it
+        menu.document->Hide();
+        port_mod_event(HL_EVENT_UI_BEFORE, &size);
+    } else {
+        menu.document->Show();
+        show_state(hint_opacity());
+        if (menu.open) {
+            pad_repeat();
+            play_cue();
+            watch_listening();
+            write_page();
+        }
     }
     menu.context->Update();
-    if (menu.open) {
+    if (page) {
+        port_mod_event(HL_EVENT_UI_AFTER, &size);
+    } else if (menu.open) {
         scroll_to_focus();
     }
     menu.context->Render();

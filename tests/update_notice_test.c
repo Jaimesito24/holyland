@@ -148,6 +148,19 @@ static void test_data_dir(void) {
     check("macos (XDG's folder not used)", resolves(DATA_DIR_MACOS, mac, "/Users/p/Library/Application Support/holyland",
                                                   "/Users/p/Library/Application Support/holyland/builds"));
     check("nothing set", resolves(DATA_DIR_POSIX, nothing, "holyland", "holyland/builds"));
+    {
+        static const char *const mac[] = {"HOME=/Users/p", NULL};
+        static const char *const mac_xdg[] = {"HOME=/Users/p", "XDG_DATA_HOME=/d", NULL};
+        static const char *const mac_given[] = {"HOME=/Users/p", "KF4_DATA_DIR=/tmp/run", NULL};
+
+        check("macos", resolves(DATA_DIR_MACOS, mac, "/Users/p/Library/Application Support/holyland",
+                                "/Users/p/Library/Application Support/holyland/builds"));
+        check("macos: XDG is Linux's", resolves(DATA_DIR_MACOS, mac_xdg, "/Users/p/Library/Application Support/holyland",
+                                                "/Users/p/Library/Application Support/holyland/builds"));
+        check("macos: KF4_DATA_DIR", resolves(DATA_DIR_MACOS, mac_given, "/tmp/run", "/tmp/run/builds"));
+        check("linux has no Library", resolves(DATA_DIR_POSIX, mac, "/Users/p/.local/share/holyland",
+                                              "/Users/p/.local/share/holyland/builds"));
+    }
     test_env = linux_home;
     check("too long", !data_dir_resolve(DATA_DIR_POSIX, lookup, tiny, sizeof(tiny)));
     {

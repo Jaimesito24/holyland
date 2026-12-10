@@ -57,7 +57,30 @@ pcr::GpuWork work_of(const Draw &d) {
 
 } // namespace
 
-Drawer::Drawer(Device &device, pcr::GpuTimes &times) : device_(device), times_(times) {
+// Where the buffers made for each scene go (vertices, CLUTs, records, placing jobs): the CPU writes them once and the
+// GPU reads them in that scene. With Resizable BAR (or one heap for all), VRAM the CPU writes into. Without it that
+// VRAM is a small heap of its own, and LinkedDeviceHostPreferDevice would give plain VRAM filled by a copy job of its
+// own a buffer (4 GPU jobs a scene): system memory the GPU reads instead (issue 293; as fast here, measured
+// 2026-12-02 with the small heap left out, and no copy jobs).
+static BufferDomain scene_buffer_domain(const Device &device) {
+    const VkPhysicalDeviceMemoryProperties &m = device.get_memory_properties();
+    VkDeviceSize largest_vram = 0;
+    for (uint32_t i = 0; i < m.memoryHeapCount; i++) {
+        if ((m.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) != 0) {
+            largest_vram = std::max(largest_vram, m.memoryHeaps[i].size);
+        }
+    }
+    const VkMemoryPropertyFlags bar = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
+    for (uint32_t i = 0; i < m.memoryTypeCount; i++) {
+        if ((m.memoryTypes[i].propertyFlags & bar) == bar && m.memoryHeaps[m.memoryTypes[i].heapIndex].size >= largest_vram) {
+            return BufferDomain::LinkedDeviceHostPreferDevice;
+        }
+    }
+    return BufferDomain::Host;
+}
+
+Drawer::Drawer(Device &device, pcr::GpuTimes &times)
+    : device_(device), times_(times), scene_domain_(scene_buffer_domain(device)) {
     // (pcr_canvas.cpp's choose_dynamic: KF4_PC_DYNAMIC as there)
     const char *v = getenv("KF4_PC_DYNAMIC");
     int want = v ? atoi(v) : 2;
@@ -84,14 +107,13 @@ Drawer::Drawer(Device &device, pcr::GpuTimes &times) : device_(device), times_(t
     indirect_on_ = indirect_on_ && records_on_ && f.enabled_features.multiDrawIndirect &&
                    f.enabled_features.drawIndirectFirstInstance;
     max_run_ = indirect_on_ ? std::max(device_.get_gpu_properties().limits.maxDrawIndirectCount, 1u) : 1u;
-    // (the player menu's Depth, --scene-depth, or developers' KF4_SCN_DEPTH=gpu and KF4_SCN_SETTLE=0|nearer:
-    // port/scene_depth.h) exact Z needs the GPU's depth clamp and 64-bit integers (pcr_exact_z.h)
+    // (the player menu's Depth, --scene-depth, or developers' KF4_SCN_DEPTH=gpu and KF4_SCN_SETTLE=0:
+    // port/scene_depth.h) exact Z needs the GPU's depth clamp
     const int mode = port_scene_depth_with_env(port_options.scene_depth, getenv("KF4_SCN_DEPTH"), getenv("KF4_SCN_SETTLE"));
-    exact_z_ = f.enabled_features.depthClamp && f.enabled_features.shaderInt64 && mode != PORT_SCENE_DEPTH_GPU;
+    exact_z_ = f.enabled_features.depthClamp && mode != PORT_SCENE_DEPTH_GPU;
     settle_decals_ = exact_z_ && mode != PORT_SCENE_DEPTH_UNSETTLED;
-    settle_nearer_ = exact_z_ && mode == PORT_SCENE_DEPTH_NEARER;
     fprintf(stderr, "[scn] depth: %s%s\n", port_scene_depth(mode)->name,
-            !exact_z_ && mode != PORT_SCENE_DEPTH_GPU ? " asked, the GPU's here (no depth clamp or 64-bit integers)" : "");
+            !exact_z_ && mode != PORT_SCENE_DEPTH_GPU ? " asked, the GPU's here (no depth clamp)" : "");
     make_programs();
     if (const char *log = getenv("KF4_SCN_RUNS_LOG")) {
         runs_log_ = fopen(log, "w");
@@ -357,7 +379,7 @@ void Drawer::prepare(const Scene &scene) {
     // the CLUTs, 256 colours each, in the scene's order (Scene::cluts holds each once a run of draws)
     if (!scene.cluts.empty()) {
         BufferCreateInfo info = {};
-        info.domain = BufferDomain::LinkedDeviceHostPreferDevice;
+        info.domain = scene_domain_;
         info.size = scene.cluts.size() * sizeof(scene.cluts[0]);
         info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
         p.cluts = device_.create_buffer(info, scene.cluts.data());
@@ -368,7 +390,7 @@ void Drawer::prepare(const Scene &scene) {
     // the GIF's primitives' corners, for the draws from the records (one buffer: a run's draws from it)
     if (!scene.vertices.empty()) {
         BufferCreateInfo info = {};
-        info.domain = BufferDomain::LinkedDeviceHostPreferDevice;
+        info.domain = scene_domain_;
         info.size = scene.vertices.size() * sizeof(scene.vertices[0]);
         info.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
         p.vertices = device_.create_buffer(info, scene.vertices.data());
@@ -438,7 +460,7 @@ void Drawer::prepare(const Scene &scene) {
         for (uint32_t i = 0; i < p.own_offset; i++) {
             pcr::PrimPush own = records[i];
             // (no plane worked out: the GPU's own depth)
-            own.flags = (own.flags & ~(pcr::F_DECAL | pcr::F_EXACT_Z)) | pcr::F_SCN_OWN_DEPTH;
+            own.flags = (own.flags & ~(pcr::F_DECAL | pcr::F_EXACT_Z | pcr::F_SCN_SURFACE_TIE)) | pcr::F_SCN_OWN_DEPTH;
             records.push_back(own);
         }
     }
@@ -447,7 +469,7 @@ void Drawer::prepare(const Scene &scene) {
         return;
     }
     BufferCreateInfo info = {};
-    info.domain = BufferDomain::LinkedDeviceHostPreferDevice;
+    info.domain = scene_domain_;
     info.size = records.size() * sizeof(pcr::PrimPush);
     info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
     p.records = device_.create_buffer(info, records.data());
@@ -657,6 +679,7 @@ void Drawer::record(const Scene &scene, CommandBuffer &c, const PictureDraw *pic
     if (after_pass) {
         full_barrier(c);
     }
+    slow_gpu(c);
     if (prepared_.command_map) {
         device_.unmap_host_buffer(*prepared_.commands, MEMORY_ACCESS_WRITE_BIT);
         prepared_.command_map = nullptr;
@@ -667,6 +690,37 @@ void Drawer::record(const Scene &scene, CommandBuffer &c, const PictureDraw *pic
     picture_ = nullptr;
     left_out_ = nullptr;
     substitutes_ = nullptr;
+}
+
+// (developers', KF4_DIAG_GPU_COPIES=N: a slower GPU, for testing the pictures' pacing, docs/plans/pull-pacing.md) N
+// copies of a 4096 x 4096 image after every scene and picture drawn: GPU time that grows with N (about 0.2 ms a copy
+// on an RX 9070 XT), the pictures unchanged
+void Drawer::slow_gpu(CommandBuffer &c) {
+    static const int copies = [] {
+        const char *e = getenv("KF4_DIAG_GPU_COPIES");
+        return e ? std::max(0, atoi(e)) : 0;
+    }();
+    if (copies == 0) {
+        return;
+    }
+    if (!slow_gpu_images_[0]) {
+        for (ImageHandle &image : slow_gpu_images_) {
+            ImageCreateInfo info = ImageCreateInfo::render_target(4096, 4096, VK_FORMAT_R8G8B8A8_UNORM);
+            info.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+            info.layout = ImageLayout::General;
+            info.initial_layout = VK_IMAGE_LAYOUT_GENERAL;
+            image = device_.create_image(info, nullptr);
+            if (!image) {
+                return;
+            }
+        }
+    }
+    const VkImageSubresourceLayers layers = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    for (int i = 0; i < copies; i++) {
+        const Image &src = *slow_gpu_images_[i & 1], &dst = *slow_gpu_images_[(i + 1) & 1];
+        c.copy_image(dst, src, {0, 0, 0}, {0, 0, 0}, {4096, 4096, 1}, layers, layers);
+        full_barrier(c);
+    }
 }
 
 const Image &Drawer::image(const ImageHandle &h) const {
@@ -789,19 +843,36 @@ void Drawer::prepare_placing(const Scene &scene) {
     std::vector<uint32_t> jobs;
     jobs.reserve(pending.size() * 4);
     uint32_t vertices = 0;
+    // A job of more than PLACE_SPLIT vertices is placed by several workgroups, PLACE_SPLIT each (scn_place_*.comp's
+    // workgroup is 64): one workgroup a whole run left a large mesh's (the map's) vertices to one of the GPU's cores
+    // while the others sat idle, and the dispatch waited for it (an M1's 7 cores: 10 ms a picture, 2.5 split; the same
+    // pictures). The draws read the first, which holds the run's whole span (its first vertex and place). Developers'
+    // KF4_SCN_PLACE_SPLIT=N: N each instead (0: a workgroup a run, as before).
+    static const uint32_t split = [] {
+        constexpr uint32_t PLACE_SPLIT = 64;
+        const char *v = getenv("KF4_SCN_PLACE_SPLIT");
+        return v ? uint32_t(atoi(v)) : PLACE_SPLIT;
+    }();
     for (uint32_t i = 0; i < order.size(); i++) {
         const Pending &e = pending[order[i]];
-        job_at[order[i]] = i;
+        const uint32_t index = uint32_t(jobs.size() / 4);
+        job_at[order[i]] = index;
         if (p.placings.empty() || p.placings.back().slot != e.slot || p.placings.back().arena != e.key.arena ||
             p.placings.back().records != e.key.records) {
-            p.placings.push_back({e.slot, e.key.arena, e.key.records, i, 0});
+            p.placings.push_back({e.slot, e.key.arena, e.key.records, index, 0});
         }
         p.placings.back().count++;
-        jobs.insert(jobs.end(), {e.key.instance, e.key.first, vertices, e.key.count});
+        jobs.insert(jobs.end(), {e.key.instance, e.key.first, vertices,
+                                 split && e.key.count > split ? split : e.key.count});
+        for (uint32_t o = split; split && o < e.key.count; o += split) {
+            p.placings.back().count++;
+            jobs.insert(jobs.end(), {e.key.instance, e.key.first + (e.slot == 1 ? 2 * o : o), vertices + o,
+                                     std::min(split, e.key.count - o)});
+        }
         vertices += e.key.count;
     }
     BufferCreateInfo info = {};
-    info.domain = BufferDomain::LinkedDeviceHostPreferDevice;
+    info.domain = scene_domain_;
     info.size = jobs.size() * sizeof(uint32_t);
     info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
     p.jobs = device_.create_buffer(info, jobs.data());
@@ -1072,8 +1143,6 @@ void Drawer::flush_run(CommandBuffer &c) {
     draw_run(r, c);
     if (r.key.stencil == RunKey::Stencil::mark_won) {
         settle_run(r, c);
-    } else if (r.key.stencil == RunKey::Stencil::own_after) {
-        own_depth_after(r, c);
     }
 }
 
@@ -1277,10 +1346,6 @@ void Drawer::record_draw(const Scene &scene, const Pass &pass, uint32_t index, C
             // writing none, own_depth_first; pcr_canvas.cpp's decal_depth_first)
             key.stencil = RunKey::Stencil::own_first;
             key.zwrite = false;
-        } else if (key.stencil == RunKey::Stencil::mark_won && settle_nearer_) {
-            // (PORT_SCENE_DEPTH_NEARER: the colour writing no depth, then the own depth where nearer)
-            key.stencil = RunKey::Stencil::own_after;
-            key.zwrite = false;
         }
         canonical(key);
         if (records && joins(key, rec + i)) {
@@ -1388,17 +1453,6 @@ void Drawer::settle_run(const Pending &r, CommandBuffer &c) {
 // settle's in 32 frames at 4x; for every program, map 013's blended tree came out thinner)
 void Drawer::own_depth_first(const Pending &r, CommandBuffer &c) {
     own_depth(r, VK_COMPARE_OP_GREATER_OR_EQUAL, c);
-}
-
-// (PORT_SCENE_DEPTH_NEARER) A run of settled decals drawn writing no depth (tested with the top fine part, so
-// that each ties with the surface of its whole Z under it), then its calls again with no colour and their own depth
-// (the GPU's, as settle_run's), GREATER: written only where the decal is nearer than what is there. A decal lying on
-// its surface leaves the surface's depth, which a later draw on that plane ties with by the fine part as it would
-// without the decal; one in front of what is under it hides what comes after behind it. One draw more a run and no
-// stencil, against settle_run's two and the stencil's marks. Overlapping decals within the run are drawn as with the
-// settle: each tested against the depth from before the run.
-void Drawer::own_depth_after(const Pending &r, CommandBuffer &c) {
-    own_depth(r, VK_COMPARE_OP_GREATER, c);
 }
 
 void Drawer::own_depth(const Pending &r, VkCompareOp compare, CommandBuffer &c) {
@@ -1607,8 +1661,6 @@ std::vector<DeferredPipelineCompile> Drawer::pipeline_set(std::span<const VkForm
                 list(key);
                 key.stencil = RunKey::Stencil::off; // (the own depth)
                 key.zcompare = VK_COMPARE_OP_GREATER_OR_EQUAL;
-                list(key);
-                key.zcompare = VK_COMPARE_OP_GREATER; // (PORT_SCENE_DEPTH_NEARER's own depth, own_depth_after)
                 list(key);
             }
             cmd->end_render_pass();

@@ -3,7 +3,8 @@
 
      kf4 --disc <image.iso, image.chd or folder> [options]
        --disc PATH       the user's own disc: an ISO or CHD image, or the folder it was extracted to
-                         (or KF4_DISC in the environment)
+                         (or KF4_DISC in the environment; KF4_DISC_CHOSEN, set by a restart
+                         on another disc, beats both)
        --fast            do not hold the game to 59.94 vblanks a second
        --door-speed N    doors open and close this many times faster than on the PS2: 2 to 8, or 1
                          for the default speed
@@ -52,6 +53,10 @@
        --font MODE       the game's font: ps2 (the default: the disc's) or sharp (its English letters,
                          and the words the menu draws as pictures, drawn again from IPA
                          Mincho four times as fine, crisp at any resolution)
+       --language CODE   which of the disc's languages to play, where it holds more than one (the
+                         European disc: en, fr, de, it or es; docs/port/DISCS.md). The default is
+                         the settings' Language, else the system's language if the disc has it,
+                         else English
        --glyphs STYLE    the controller's buttons the menus show: auto (the default: those of what
                          was used last, the keyboard and mouse or a controller), original (the
                          disc's), playstation (drawn again sharper), xbox (the Xbox controller's
@@ -59,8 +64,7 @@
                          they are bound to)
        --scene-depth MODE the scene renderer's depth, the player menu's Depth: high (the default: the GS's
                          whole Z at each pixel, the layers over a surface settled by the stencil;
-                         also exact), medium (as high, the layers settled in one pass where nearer;
-                         also nearer), low (the GPU's own, interpolated; also gpu) or unsettled
+                         also exact), low (the GPU's own, interpolated; also gpu) or unsettled
                          (developers': as high, the layers left with the depth they were tested with)
        --native-lod MODE the mipmap level the renderer reads textures at: scale (the default: the
                          GS's level made finer by log2 of --native-scale, the detail of the larger
@@ -101,6 +105,9 @@
                          what is under the water, a zombie's feet in a pond, is not reflected) or off
                          (as the PS2 draws it: the whole scene mirrored, the feet showing above the
                          water). Not the PS2 path's draws (port_reflection_clip())
+       --arachnophobia on|off
+                         each spider drawn as a picture of a puppy, and silent: on, or
+                         off (the default: as on the PS2; game/arachnophobia.h)
        --test-dma-wait   (tests) each frame's packet chain waited for as soon as it is sent: the PS2
                          path then draws the blocks the game changes as the game drew them
        --vu1 NAME        who runs the VU1 programs (0x000, 0x280, 0x5A0, 0x700; 0x276 passes
@@ -127,6 +134,9 @@
                          smaller, on linear light; present_scale.frag)
        --present-sharpen X
                          contrast-adaptive sharpening after the scaling, 0 (off) to 1
+       --screen-shader off|scanlines|crt|crt_curved|crt_hyllian|retro
+                         the picture drawn like a CRT shows it (the Vulkan presenter's,
+                         port/platform/present_vk_screen.cpp), whatever settings.json says
        --dump-present WxH
                          --dump-frames writes the picture as a WxH window shows it with the best
                          scaling (and --present-sharpen)
@@ -179,6 +189,9 @@
                          Mcd001.ps2, or a PCSX2 folder card) into empty saves of the save folder,
                          and exit; a save is never replaced (no --disc needed). The first-start
                          setup's Emulator Saves page does the same.
+       --mods DIR        the folder of mods: replacement game files and text, one folder each (by default
+                         mods in the data folder; port/include/port/mods.h); "none": no mods. A run with
+                         --headless or --input has none unless --mods names a folder (or KF4_READ_SETTINGS=1)
        --record-input F  write what the pad and keyboard send as a pad script, to replay with --input
                          with the turns mouse look, the run key and twin-stick give the game (the
                          sound follows the game's clock); replay from the same start: --clock,
@@ -222,6 +235,7 @@
 #include <string.h>
 
 #include "port/antialias.h"
+#include "port/screen_shader.h"
 #include "port/automap.h"
 #include "port/cinematic.h"
 #include "port/data_dir.h"
@@ -230,10 +244,14 @@
 #include "port/debug.h"
 #include "port/host.h"
 #include "port/host_load.h"
+#include "port/disc_fixes.h"
+#include "port/disc_release.h"
 #include "port/platform.h"
 #include "port/play_priority.h"
 #include "port/thread_name.h"
 #include "port/version.h"
+#include "port/mods.h"
+#include "port/mod_api.h"
 #include "port/frame_profiler.h"
 #include "port/profile_run.h"
 #include "port/settings.h"
@@ -321,7 +339,7 @@ static void usage(const char *program) {
             "usage: %s --disc <image.iso|image.chd|folder> [--fast] [--door-speed N] [--game-speed N] [--frames N] [--input FILE] [--log FILE|-]\n"
             "          [--clock YYYY-MM-DDTHH:MM:SS] [--headless] [--no-gs] [--ps2-scanout] [--host-dir DIR]\n"
             "          [--dump-frames N,N,...] [--dump-dir DIR] [--stats]\n"
-            "          [--audio-dump FILE] [--no-audio] [--saves DIR|none] [--import-card FILE]\n"
+            "          [--audio-dump FILE] [--no-audio] [--saves DIR|none] [--import-card FILE] [--mods DIR|none]\n"
             "          [--record-input FILE] [--state-save-at VBLANK[:SLOT|:FILE],...]\n"
             "          [--state-load [VBLANK:]SLOT|FILE] [--quick-save-at VBLANK[:SLOT|:FILE],...]\n"
             "          [--quick-load [VBLANK:]SLOT|FILE,...] [--widescreen[=SHAPE]] [--widescreen-hud-centred] [--fov N]\n"
@@ -329,11 +347,14 @@ static void usage(const char *program) {
             "          [--teleport [VBLANK:]MAP[:PLACE]] [--renderer scene|pc|gs]\n"
             "          [--presenter vulkan|sdl] [--native-scale auto|1-4] [--native-widescreen] [--no-native-widescreen]\n"
             "          [--antialias off|fxaa|smaa|smaa_t2x] [--flicker-filter]\n"
+            "          [--screen-shader off|scanlines|crt|crt_curved|crt_hyllian|retro]\n"
             "          [--native-lod scale|ps2|full] [--native-aniso 1|2|4|8|16]\n"
             "          [--native-2d smooth|ps2] [--font sharp|ps2]\n"
-            "          [--glyphs auto|original|playstation|xbox|keyboard] [--scene-depth high|medium|low|unsettled]\n"
+            "          [--language en|fr|de|it|es|ja]\n"
+            "          [--glyphs auto|original|playstation|xbox|keyboard] [--scene-depth high|low|unsettled]\n"
             "          [--native-layer-z tolerant|ps2]\n"
             "          [--native-wave-uvs ps2|gpu|cpu|late] [--sky modern|ps2] [--reflection-clip on|off]\n"
+            "          [--arachnophobia on|off]\n"
             "          [--test-dma-wait]\n"
             "          [--vu1 hle|interp|check] [--frame-rate 30|60|120|144|240|monitor|unlocked]\n"
             "          [--draw-distance 1|1.5|2|4|max] [--draw-distance-sky ps2|push]\n",
@@ -399,6 +420,7 @@ static void parse_options(int argc, char **argv) {
     port_options.weapon_ready = 1; /* (settings.json's, on by default) */
     port_options.turn_speed = 100; /* (the PS2's) */
     port_options.instant_smith = 0;
+    port_options.smith_jobs = 0;
     port_options.attack_tracking = 100; /* (the PS2's) */
     port_options.sidestep_room = 100; /* (the PS2's) */
     port_options.fov = 64;
@@ -411,6 +433,7 @@ static void parse_options(int argc, char **argv) {
     port_options.flash_seconds = 2; /* the flash recorder (F8): on */
     port_options.flash_height = 540;
     port_options.present_scaling = -1;
+    port_options.screen_shader = -1;
     port_options.present_sharpen = -1;
     port_options.antialias = PORT_AA_OFF;
     port_options.native_lod = 1; /* GSN_LOD_SCALE */
@@ -618,6 +641,12 @@ static void parse_options(int argc, char **argv) {
                 fprintf(stderr, "--present-scaling wants sharp, smooth or best, not %s\n", value);
                 exit(2);
             }
+        } else if (strcmp(option, "--screen-shader") == 0) {
+            port_options.screen_shader = port_screen_shader_from_name(value);
+            if (port_options.screen_shader < 0) {
+                fprintf(stderr, "--screen-shader wants off, scanlines, crt, crt_curved, crt_hyllian or retro, not %s\n", value);
+                exit(2);
+            }
         } else if (strcmp(option, "--present-sharpen") == 0) {
             port_options.present_sharpen = (float)atof(value);
             if (port_options.present_sharpen < 0 || port_options.present_sharpen > 1) {
@@ -732,6 +761,15 @@ static void parse_options(int argc, char **argv) {
                 exit(2);
             }
             port_options.font_forced = 1;
+        } else if (strcmp(option, "--language") == 0) {
+            DiscLanguage language;
+
+            if (!disc_language_from_code(value, &language)) {
+                fprintf(stderr, "--language wants en, fr, de, it, es or ja, not %s\n", value);
+                exit(2);
+            }
+            port_options.language = value;
+            port_options.language_forced = 1;
         } else if (strcmp(option, "--glyphs") == 0) {
             port_options.glyphs = port_glyphs_from_name(value);
             if (port_options.glyphs < 0) {
@@ -786,6 +824,13 @@ static void parse_options(int argc, char **argv) {
             }
             port_options.reflection_clip = strcmp(value, "on") == 0;
             port_options.reflection_clip_forced = 1;
+        } else if (strcmp(option, "--arachnophobia") == 0) {
+            if (strcmp(value, "on") != 0 && strcmp(value, "off") != 0) {
+                fprintf(stderr, "--arachnophobia wants on or off, not %s\n", value);
+                exit(2);
+            }
+            port_options.arachnophobia = strcmp(value, "on") == 0;
+            port_options.arachnophobia_forced = 1;
         } else if (strcmp(option, "--native-layer-z") == 0) {
             if (strcmp(value, "ps2") == 0) {
                 port_options.native_layer_z = 0;
@@ -827,6 +872,8 @@ static void parse_options(int argc, char **argv) {
             port_options.saves = value;
         } else if (strcmp(option, "--import-card") == 0) {
             import_card = value;
+        } else if (strcmp(option, "--mods") == 0) {
+            port_options.mods = value;
         } else if (strcmp(option, "--controls") == 0) {
             /* (gone in November 2026: one set of controls, port/sdk/controls.c; still taken, so old scripts run) */
             fprintf(stderr, "[port] --controls %s: there are no layouts any more; ignored\n", value);
@@ -864,6 +911,12 @@ static void parse_options(int argc, char **argv) {
         } else {
             usage(argv[0]);
         }
+    }
+    /* the disc the player chose in the menu's Language row before this program started itself again
+       (port_game_restart_on_disc): beats --disc and KF4_DISC */
+    const char *chosen = getenv("KF4_DISC_CHOSEN");
+    if (chosen != NULL && chosen[0] != 0) {
+        port_options.disc = chosen;
     }
     if (port_options.disc == NULL && import_card == NULL) {
         fprintf(stderr, "kf4 needs your own King's Field IV disc: --disc <image.iso, image.chd or folder> (or KF4_DISC)\n");
@@ -968,6 +1021,10 @@ int port_native_sky(void) {
 
 int port_reflection_clip(void) {
     return port_options.reflection_clip;
+}
+
+int port_arachnophobia(void) {
+    return port_options.arachnophobia;
 }
 
 int port_test_dma_wait(void) {
@@ -1162,16 +1219,61 @@ static void log_clock_cost(void) {
     }
 }
 
+/* The system's language as a two-letter code ("fr"), for a disc with several when neither the command line nor the
+   settings name one; NULL when it cannot be told */
+static const char *system_language(void) {
+    static char code[3];
+#ifdef _WIN32
+    wchar_t name[LOCALE_NAME_MAX_LENGTH];
+
+    if (GetUserDefaultLocaleName(name, LOCALE_NAME_MAX_LENGTH) < 3) {
+        return NULL;
+    }
+    code[0] = (char)name[0];
+    code[1] = (char)name[1];
+#else
+    const char *names[] = {getenv("LC_ALL"), getenv("LC_MESSAGES"), getenv("LANG")};
+    const char *name = NULL;
+
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]) && name == NULL; i++) {
+        if (names[i] != NULL && names[i][0] != 0) {
+            name = names[i];
+        }
+    }
+    if (name == NULL || strlen(name) < 2) {
+        return NULL;
+    }
+    code[0] = name[0];
+    code[1] = name[1];
+#endif
+    code[2] = 0;
+    {
+        DiscLanguage language;
+
+        return disc_language_from_code(code, &language) ? code : NULL;
+    }
+}
+
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
     setvbuf(stderr, NULL, _IONBF, 0);
     port_name_thread("kf4"); /* (the game's thread: Linux names it after the program, Windows not at all) */
+#ifdef __APPLE__
+    port_vulkan_choose_library(); /* (before anything loads Vulkan: MoltenVK, beside the program or Homebrew's) */
+#endif
     parse_options(argc, argv);
 #ifdef _WIN32
     SetUnhandledExceptionFilter(crash_report);
 #endif
     port_int_divide_init(); /* INT_MIN / -1 as the EE gives it */
     data_dir_move_old_folders(data_dir_this_system(), read_env); /* from the old name, darker-reality, before any use */
+    if (port_options.mods == NULL && (port_options.headless || port_options.input != NULL) &&
+        getenv("KF4_READ_SETTINGS") == NULL && getenv("KF4_OVERLAY_SHOT") == NULL) {
+        /* a scripted run (a pad script, or headless) has no mods unless --mods names a folder, as it reads no
+           settings.json (port/overlay/settings.c): the tests and picture comparisons play the disc as it is */
+        port_options.mods = "none";
+    }
+    port_mods_scan(port_options.mods); /* the mods' mod.json: their keys named before the bindings are read */
     port_settings_load(); /* settings.json, where the command line left an option alone */
     if (import_card != NULL) {
         open_save_folder();
@@ -1195,7 +1297,12 @@ int main(int argc, char **argv) {
     atexit(port_frame_profiler_stop);
     port_memory_init();
     port_address_init();
-    port_disc_open(port_options.disc);
+    port_disc_open(port_options.disc, port_options.language != NULL && port_options.language[0] != 0
+                                          ? port_options.language
+                                          : system_language());
+    port_disc_fixes_apply(); /* another release's data made the USA release's where it is not language */
+    port_mods_open(port_options.mods); /* replacement files and text, read in place of the disc's */
+    port_mod_plugins_load(); /* the mods' plugins (port/include/port/mod_api.h) */
     open_save_folder();
     port_kernel_init();
     port_dmac_start();

@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <optional>
 #include <span>
+#include <string_view>
 #include <vector>
 
 #include "device.hpp"
@@ -94,11 +95,27 @@ public:
     virtual void set_2d(int mode) = 0;
     virtual void set_font(int font) = 0;
     virtual void set_glyphs(const GsnGlyphs &glyphs) = 0;
+    // The disc and language played ("SLES-50920 de": port_disc_played), whose pictures the redrawn words and letters
+    // are; set once, before the first vblank
+    virtual void set_disc(std::string_view disc) {
+        (void)disc;
+    }
+    // The scale last set drawn with from here on, not from the next vblank (a screen the game draws as fields begun
+    // before the display shows it: pcr.cpp's field_screen_begins). False when the drawing waits for the vblank.
+    virtual bool scale_now() {
+        return false;
+    }
 
     // The front end's events (pcr_gif.h), with its register file at each
     virtual void primitive(const GsRegisterFile &file, const GifPrimitive &primitive) = 0;
     virtual void texture_written(uint64_t tex0, uint64_t texclut) = 0;
     virtual void upload(const TransferRegisters &transfer, std::span<const uint8_t> bytes) = 0;
+    // An upload whose bytes are a known block's (known_uploads.h: the same id, the same bytes): as upload, the store's
+    // TextureStore::upload_known in its place
+    virtual void upload_known(const TransferRegisters &transfer, std::span<const uint8_t> bytes, uint32_t block) {
+        (void)block;
+        upload(transfer, bytes);
+    }
     virtual void local_copy(const TransferRegisters &transfer) = 0;
     // A local-to-host transfer (TRXDIR 1): its pixels made ready for read_fifo
     virtual void local_to_host(const TransferRegisters &transfer) = 0;

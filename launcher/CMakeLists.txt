@@ -27,6 +27,8 @@ endif()
 add_library(launcher_core STATIC
     ${ROOT}/port/platform/data_dir.c
     ${ROOT}/port/platform/disc_image.c
+    ${ROOT}/port/platform/disc_release.c   # the releases the disc may be (port/disc_release.h)
+    ${ROOT}/port/platform/own_text.cpp     # Holyland's own words in the player's language (port/own_text.h)
     ${ROOT}/port/platform/iso9660.c
     ${ROOT}/port/platform/update_notice.c
     ${ROOT}/third_party/cjson/cJSON.c
@@ -36,11 +38,15 @@ add_library(launcher_core STATIC
     ${ROOT}/port/report/report_bundle.cpp
     ${ROOT}/port/report/report_text.cpp
     ${ROOT}/port/report/zip_archive.cpp
+    ${ROOT}/port/platform/sha256.cpp       # SHA-256, the game's too (port/include/port/sha256.hpp)
+    ${ROOT}/port/platform/mod_link_request.cpp # a mods site's link handed to the game (port/include/port/mod_link_request.hpp)
     build_key.cpp
     build_log.cpp
     crash_report.cpp
     build_local.cpp
-    disc_check.cpp
+    ${ROOT}/port/platform/disc_check.cpp   # is it the player's disc (port/include/port/disc_check.hpp)
+    ${ROOT}/port/platform/disc_list.cpp    # the discs the player added (port/include/port/disc_list.hpp)
+    ${ROOT}/port/platform/file_replace.c   # a file put in place in one step (port/include/port/file_replace.h)
     launcher_files.cpp
     rml_text.cpp
     self_update.cpp
@@ -59,12 +65,16 @@ include(${ROOT}/cmake/libchdr.cmake) # CHD disc images (port/platform/disc_image
 kf4_add_libchdr(${ROOT})
 target_link_libraries(launcher_core PUBLIC Threads::Threads kf4_chdr)
 
-# One file per system (platform.h); a new system is a new file and a line here
+# One file per system (platform.h), and HTTPS's (port/include/port/https.hpp, the game's too); a new system is a
+# new file and a line here
 if(WIN32)
-    set(LAUNCHER_PLATFORM platform/windows.cpp)
-    set(LAUNCHER_PLATFORM_LIBS winhttp ole32 shell32 uuid)
+    set(LAUNCHER_PLATFORM platform/windows.cpp ${ROOT}/port/platform/https_windows.cpp)
+    set(LAUNCHER_PLATFORM_LIBS winhttp ole32 shell32 uuid advapi32)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    set(LAUNCHER_PLATFORM platform/linux.cpp)
+    set(LAUNCHER_PLATFORM platform/linux.cpp ${ROOT}/port/platform/https_linux.cpp)
+    set(LAUNCHER_PLATFORM_LIBS ${CMAKE_DL_LIBS})
+elseif(APPLE)
+    set(LAUNCHER_PLATFORM platform/macos.cpp) # (docs/port/MACOS.md: Xcode's and Homebrew's tools, no self-update yet)
     set(LAUNCHER_PLATFORM_LIBS ${CMAKE_DL_LIBS})
 else()
     message(FATAL_ERROR "the launcher has no platform file for ${CMAKE_SYSTEM_NAME} yet (launcher/platform/)")

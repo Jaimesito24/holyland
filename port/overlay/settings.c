@@ -5,24 +5,34 @@
        "display":  {"window_height": 896, "window_width": 0, "fullscreen": false, "aspect": "4:3", "vsync": false, "smooth": true,
                     "deinterlace": true, "progressive": true, "anti_blur": true, "adapt_width": true,
                     "whole_frame": true, "seamless_scroll": true, "flicker_filter": false, "interlaced_menus": false,
+                    "screen_shader": "off", "crt_mask": 1, "crt_curvature": false, "crt_scanlines": 72,
+                    "crt_brightness": 100,
+                    "retro_pixels": 1, "retro_bits": 5, "retro_dither": 2, "retro_dither_amount": 100,
+                    "retro_gray": false, "retro_tint": 0, "retro_gamma": 100, "retro_contrast": 100,
+                    "retro_saturation": 100, "retro_scanlines": 0, "retro_curvature": false, "retro_vignette": 0,
+                    "retro_brightness": 100, "retro_vhs_chroma": 0, "retro_vhs_wobble": 0,
+                    "retro_vhs_noise": 0, "retro_vhs_cut": 0, "retro_vhs_slip": 0, "retro_vhs_bars": 0,
                     "widescreen": "off", "widescreen_hud": "corner", "fov": 64, "frame_rate": 30, "tearing": false,
                     "adaptive_sync": false,
                     "draw_distance": "1", "draw_distance_sky": "ps2",
                     "native_scale": "auto", "native_widescreen": true, "antialias": "off", "native_lod": "scale",
                     "native_aniso": 1, "native_2d": "smooth", "font": "ps2", "glyphs": "auto",
                     "native_layer_z": "tolerant", "native_draw": "on", "native_sky": "ps2",
-                    "reflection_clip": true,
+                    "reflection_clip": true, "arachnophobia": false,
                     "presenter": "vulkan", "scene_depth": "high"},
        "audio":    {"volume": 100, "mute": false},
        "controls": {"mouse_sensitivity": 1.0, "invert_y": false,
-                    "instant_mouse_look": false, "twin_stick": false, "instant_wasd_accel": false,
-                    "run_toggle": false,
+                    "instant_mouse_look": false, "twin_stick": false, "stick_turn_speed": 100,
+                    "invert_stick_x": false, "invert_stick_y": false,
+                    "instant_wasd_accel": false, "run_toggle": false, "controller_layout": "original", "trigger_press": 50,
                     "menu_mouse": ["cross", "circle", "cross"],
                     "bindings": {"square": ["key:Space", "mouse:left", "pad:x"]}},
        "mods":     {"game_speed": 1, "door_speed": 1, "myus_necklace": false, "no_hit_jolt": false, "auto_loot_gold": false,
                     "equipped_mark": false, "item_categories": false, "detailed_notices": false, "dialogue_bottom": false,
                     "player_body": false, "weapon_ready": true, "turn_speed": 100, "instant_smith": false,
-                    "attack_tracking": 100, "sidestep_room": 100},
+                    "smith_jobs": false,
+                    "attack_tracking": 0, "sidestep_room": 100, "hud_fade": "off"},
+       "game":     {"language": "fr"},
        "overlay":  {"pause_when_open": false, "show_fps": false, "scale": 1.0, "save_slot": 0, "quick_slot": 0,
                     "cheats_shown": false, "setup_version": 1}
      }
@@ -62,20 +72,25 @@
 
 #include "cJSON.h"
 #include "port/antialias.h"
+#include "port/screen_shader.h"
 #include "port/widescreen.h"
 #include "port/audio.h"
 #include "port/automap.h"
 #include "port/file_replace.h"
 #include "port/hands.h"
 #include "port/hud_layout.h"
+#include "port/hud_fade.h"
 #include "port/controls.h"
+#include "port/controller_layouts.h"
 #include "port/scene_depth.h"
 #include "port/data_dir.h"
+#include "port/disc_release.h"
 #include "port/twin_stick.h"
 #include "port/walk_keys.h"
 #include "port/host.h"
 #include "port/platform.h"
 #include "port/settings.h"
+#include "port/mods.h"
 #include "port/stats.h"
 
 PortSettings port_settings = {
@@ -83,6 +98,30 @@ PortSettings port_settings = {
     .smooth = 1,
     .scaling = PORT_SCALING_BEST,
     .sharpen = 0,
+    .screen_shader = PORT_SCREEN_OFF,
+    .crt_mask = PORT_CRT_MASK_APERTURE,
+    .crt_curvature = 0,
+    .crt_scanlines = 72,
+    .crt_brightness = 100,
+    .retro_pixels = 1,
+    .retro_bits = 5,
+    .retro_dither = PORT_RETRO_DITHER_BAYER4,
+    .retro_dither_amount = 100,
+    .retro_gray = 0,
+    .retro_tint = PORT_RETRO_TINT_NONE,
+    .retro_gamma = 100,
+    .retro_contrast = 100,
+    .retro_saturation = 100,
+    .retro_scanlines = 0,
+    .retro_curvature = 0,
+    .retro_vignette = 0,
+    .retro_brightness = 100,
+    .retro_vhs_chroma = 0,
+    .retro_vhs_wobble = 0,
+    .retro_vhs_noise = 0,
+    .retro_vhs_cut = 0,
+    .retro_vhs_slip = 0,
+    .retro_vhs_bars = 0,
     .deinterlace = 1,
     .progressive = 1,
     .anti_blur = 1,
@@ -99,7 +138,8 @@ PortSettings port_settings = {
     .weapon_ready = 1,
     .turn_speed = 100,      /* (the PS2's) */
     .instant_smith = 0,
-    .attack_tracking = 100, /* (the PS2's) */
+    .smith_jobs = 0,
+    .attack_tracking = PORT_ATTACK_TRACKING_AUTO, /* (1x with a controller at the game's turn speed) */
     .sidestep_room = 100,   /* (the PS2's) */
     .fov = 64,
     .game_speed = 1.f,
@@ -170,6 +210,11 @@ float port_turn_speed(void) {
 /* (the smith's screens: game/ui/trade.c, via port/host.h) */
 int port_instant_smith(void) {
     return port_options.instant_smith != 0;
+}
+
+/* (the smith's Receive list: game/ui/trade.c, via port/host.h) */
+int port_smith_jobs(void) {
+    return port_options.smith_jobs != 0;
 }
 
 static int active;
@@ -299,8 +344,15 @@ static void read_controls(const cJSON *controls) {
                             read_bool(controls, "invert_y", 0));
     port_controls_set_mouse_lead(read_bool(controls, "instant_mouse_look", 0));
     port_twin_stick_set(read_bool(controls, "twin_stick", 0));
+    port_twin_stick_set_view_speed((int)read_number(controls, "stick_turn_speed", PORT_TWIN_STICK_VIEW_SPEED_MIN,
+                                                    PORT_TWIN_STICK_VIEW_SPEED_MIN, PORT_TWIN_STICK_VIEW_SPEED_MAX));
+    port_right_stick_set_invert_x(read_bool(controls, "invert_stick_x", 0));
+    port_right_stick_set_invert_y(read_bool(controls, "invert_stick_y", 0));
     port_walk_keys_set_instant(read_bool(controls, "instant_wasd_accel", 0));
     port_controls_set_run_toggle(read_bool(controls, "run_toggle", 0));
+    port_controls_set_layout(controller_layout_from_id(read_string(controls, "controller_layout"))); /* (-1: Original) */
+    port_controls_set_trigger_press((int)read_number(controls, "trigger_press", PORT_TRIGGER_PRESS_DEFAULT,
+                                                     PORT_TRIGGER_PRESS_MIN, PORT_TRIGGER_PRESS_MAX));
     for (i = 0; i < 3 && cJSON_IsArray(menu); i++) {
         const cJSON *item = cJSON_GetArrayItem(menu, i);
 
@@ -413,6 +465,36 @@ void port_settings_load(void) {
     s->flicker_filter = read_bool(display, "flicker_filter", s->flicker_filter);
     s->interlaced_menus = read_bool(display, "interlaced_menus", s->interlaced_menus);
     {
+        /* "screen_shader": a shader's name (port/include/port/screen_shader.h); an unknown name leaves it */
+        int shader = port_screen_shader_from_name(read_string(display, "screen_shader"));
+        if (shader >= 0) {
+            s->screen_shader = shader;
+        }
+    }
+    s->crt_mask = (int)read_number(display, "crt_mask", s->crt_mask, 0, PORT_CRT_MASK_COUNT - 1);
+    s->crt_curvature = read_bool(display, "crt_curvature", s->crt_curvature);
+    s->crt_scanlines = (int)read_number(display, "crt_scanlines", s->crt_scanlines, 0, 100);
+    s->crt_brightness = (int)read_number(display, "crt_brightness", s->crt_brightness, 100, 200);
+    s->retro_pixels = (int)read_number(display, "retro_pixels", s->retro_pixels, 1, 8);
+    s->retro_bits = (int)read_number(display, "retro_bits", s->retro_bits, 1, 8);
+    s->retro_dither = (int)read_number(display, "retro_dither", s->retro_dither, 0, PORT_RETRO_DITHER_COUNT - 1);
+    s->retro_dither_amount = (int)read_number(display, "retro_dither_amount", s->retro_dither_amount, 0, 100);
+    s->retro_gray = read_bool(display, "retro_gray", s->retro_gray);
+    s->retro_tint = (int)read_number(display, "retro_tint", s->retro_tint, 0, PORT_RETRO_TINT_COUNT - 1);
+    s->retro_gamma = (int)read_number(display, "retro_gamma", s->retro_gamma, 50, 200);
+    s->retro_contrast = (int)read_number(display, "retro_contrast", s->retro_contrast, 50, 200);
+    s->retro_saturation = (int)read_number(display, "retro_saturation", s->retro_saturation, 0, 200);
+    s->retro_scanlines = (int)read_number(display, "retro_scanlines", s->retro_scanlines, 0, 100);
+    s->retro_curvature = read_bool(display, "retro_curvature", s->retro_curvature);
+    s->retro_vignette = (int)read_number(display, "retro_vignette", s->retro_vignette, 0, 100);
+    s->retro_brightness = (int)read_number(display, "retro_brightness", s->retro_brightness, 100, 200);
+    s->retro_vhs_chroma = (int)read_number(display, "retro_vhs_chroma", s->retro_vhs_chroma, 0, 8);
+    s->retro_vhs_wobble = (int)read_number(display, "retro_vhs_wobble", s->retro_vhs_wobble, 0, 100);
+    s->retro_vhs_noise = (int)read_number(display, "retro_vhs_noise", s->retro_vhs_noise, 0, 100);
+    s->retro_vhs_cut = (int)read_number(display, "retro_vhs_cut", s->retro_vhs_cut, 0, 100);
+    s->retro_vhs_slip = (int)read_number(display, "retro_vhs_slip", s->retro_vhs_slip, 0, 100);
+    s->retro_vhs_bars = (int)read_number(display, "retro_vhs_bars", s->retro_vhs_bars, 0, 100);
+    {
         /* a shape's name (port/include/port/widescreen.h), or from before the shapes true (16:9) or false */
         const cJSON *wide = cJSON_GetObjectItemCaseSensitive(display, "widescreen");
         int shape = cJSON_IsString(wide) ? port_shape_from_name(wide->valuestring) : -1;
@@ -512,9 +594,6 @@ void port_settings_load(void) {
             }
         }
     }
-    if (port_scene_depth_locked()) {
-        s->scene_depth = PORT_SCENE_DEPTH_GPU; /* (a player build: port/include/port/scene_depth.h) */
-    }
     if (port_draw_distance_locked()) {
         s->draw_distance = PORT_DRAW_DISTANCE_1; /* (a player build: port/include/port/platform.h) */
     }
@@ -556,6 +635,7 @@ void port_settings_load(void) {
         }
     }
     s->reflection_clip = read_bool(display, "reflection_clip", s->reflection_clip);
+    s->arachnophobia = read_bool(display, "arachnophobia", s->arachnophobia);
     {
         const char *presenter = read_string(display, "presenter");
 
@@ -587,17 +667,28 @@ void port_settings_load(void) {
     s->turn_speed = (int)read_number(cJSON_GetObjectItemCaseSensitive(document, "mods"), "turn_speed", s->turn_speed,
         PORT_TURN_SPEED_LOW, PORT_TURN_SPEED_HIGH);
     s->instant_smith = read_bool(cJSON_GetObjectItemCaseSensitive(document, "mods"), "instant_smith", s->instant_smith);
+    s->smith_jobs = read_bool(cJSON_GetObjectItemCaseSensitive(document, "mods"), "smith_jobs", s->smith_jobs);
     s->attack_tracking = (int)read_number(cJSON_GetObjectItemCaseSensitive(document, "mods"), "attack_tracking",
         s->attack_tracking, 0, 400);
     if (s->attack_tracking != PORT_ATTACK_TRACKING_AUTO && s->attack_tracking < 100) {
         s->attack_tracking = 100; /* (no slower than the PS2's) */
     }
+    port_mods_settings_read(cJSON_GetObjectItemCaseSensitive(document, "mod_list")); /* the Mods page's choices */
     s->sidestep_room = (int)read_number(cJSON_GetObjectItemCaseSensitive(document, "mods"), "sidestep_room",
         s->sidestep_room, 0, 100);
     port_stats_settings_read(cJSON_GetObjectItemCaseSensitive(document, "mods")); /* the extended stats mod */
     port_automap_settings_read(cJSON_GetObjectItemCaseSensitive(document, "mods")); /* the automap mod */
     port_hands_settings_read(cJSON_GetObjectItemCaseSensitive(document, "mods")); /* the hands mod */
     port_hud_layout_settings_read(cJSON_GetObjectItemCaseSensitive(document, "hud_layout")); /* PLAN 7.13 */
+    port_hud_fade_settings_read(cJSON_GetObjectItemCaseSensitive(document, "mods")); /* the HUD's fade when idle */
+    {
+        const char *language = read_string(cJSON_GetObjectItemCaseSensitive(document, "game"), "language");
+        DiscLanguage known;
+
+        if (language != NULL && disc_language_from_code(language, &known)) {
+            snprintf(s->language, sizeof(s->language), "%s", disc_language_code(known));
+        }
+    }
     overlay = cJSON_GetObjectItemCaseSensitive(document, "overlay");
     s->pause_when_open = read_bool(overlay, "pause_when_open", s->pause_when_open);
     s->show_fps = read_bool(overlay, "show_fps", s->show_fps);
@@ -662,6 +753,7 @@ void port_settings_load(void) {
     port_options.weapon_ready = s->weapon_ready; /* (the same) */
     port_options.turn_speed = s->turn_speed; /* (the same) */
     port_options.instant_smith = s->instant_smith;
+    port_options.smith_jobs = s->smith_jobs;
     port_options.attack_tracking = s->attack_tracking; /* (no command-line switch) */
     port_options.sidestep_room = s->sidestep_room; /* (the same) */
     if (!port_options.show_fps_forced) {
@@ -706,6 +798,9 @@ void port_settings_load(void) {
     if (!port_options.glyphs_forced) {
         port_options.glyphs = s->glyphs;
     }
+    if (!port_options.language_forced && s->language[0] != 0) {
+        port_options.language = s->language;
+    }
     if (!port_options.native_layer_z_forced) {
         port_options.native_layer_z = s->native_layer_z;
     }
@@ -714,6 +809,9 @@ void port_settings_load(void) {
     }
     if (!port_options.reflection_clip_forced) {
         port_options.reflection_clip = s->reflection_clip;
+    }
+    if (!port_options.arachnophobia_forced) {
+        port_options.arachnophobia = s->arachnophobia;
     }
     if (!port_options.presenter_forced) {
         port_options.presenter = s->presenter;
@@ -777,8 +875,14 @@ static void write_controls(cJSON *controls) {
     put(controls, "invert_y", cJSON_CreateBool(port_controls_mouse_invert()));
     put(controls, "instant_mouse_look", cJSON_CreateBool(port_controls_mouse_lead()));
     put(controls, "twin_stick", cJSON_CreateBool(port_twin_stick_setting()));
+    put(controls, "stick_turn_speed", cJSON_CreateNumber(port_twin_stick_view_speed()));
+    put(controls, "invert_stick_x", cJSON_CreateBool(port_right_stick_invert_x()));
+    put(controls, "invert_stick_y", cJSON_CreateBool(port_right_stick_invert_y()));
     put(controls, "instant_wasd_accel", cJSON_CreateBool(port_walk_keys_instant_setting()));
     put(controls, "run_toggle", cJSON_CreateBool(port_controls_run_toggle()));
+    put(controls, "controller_layout",
+        cJSON_CreateString(controller_layout_id((ControllerLayout)port_controls_layout())));
+    put(controls, "trigger_press", cJSON_CreateNumber(port_controls_trigger_press()));
     for (i = 0; i < 3; i++) {
         int menu_action = port_controls_menu_mouse(i);
 
@@ -841,6 +945,32 @@ void port_settings_save(void) {
     put(display, "seamless_scroll", cJSON_CreateBool(s->seamless_scroll));
     put(display, "flicker_filter", cJSON_CreateBool(s->flicker_filter));
     put(display, "interlaced_menus", cJSON_CreateBool(s->interlaced_menus));
+    put(display, "screen_shader", cJSON_CreateString(port_screen_shader(s->screen_shader) != NULL
+                                                         ? port_screen_shader(s->screen_shader)->name
+                                                         : port_screen_shader(PORT_SCREEN_OFF)->name));
+    put(display, "crt_mask", cJSON_CreateNumber(s->crt_mask));
+    put(display, "crt_curvature", cJSON_CreateBool(s->crt_curvature));
+    put(display, "crt_scanlines", cJSON_CreateNumber(s->crt_scanlines));
+    put(display, "crt_brightness", cJSON_CreateNumber(s->crt_brightness));
+    put(display, "retro_pixels", cJSON_CreateNumber(s->retro_pixels));
+    put(display, "retro_bits", cJSON_CreateNumber(s->retro_bits));
+    put(display, "retro_dither", cJSON_CreateNumber(s->retro_dither));
+    put(display, "retro_dither_amount", cJSON_CreateNumber(s->retro_dither_amount));
+    put(display, "retro_gray", cJSON_CreateBool(s->retro_gray));
+    put(display, "retro_tint", cJSON_CreateNumber(s->retro_tint));
+    put(display, "retro_gamma", cJSON_CreateNumber(s->retro_gamma));
+    put(display, "retro_contrast", cJSON_CreateNumber(s->retro_contrast));
+    put(display, "retro_saturation", cJSON_CreateNumber(s->retro_saturation));
+    put(display, "retro_scanlines", cJSON_CreateNumber(s->retro_scanlines));
+    put(display, "retro_curvature", cJSON_CreateBool(s->retro_curvature));
+    put(display, "retro_vignette", cJSON_CreateNumber(s->retro_vignette));
+    put(display, "retro_brightness", cJSON_CreateNumber(s->retro_brightness));
+    put(display, "retro_vhs_chroma", cJSON_CreateNumber(s->retro_vhs_chroma));
+    put(display, "retro_vhs_wobble", cJSON_CreateNumber(s->retro_vhs_wobble));
+    put(display, "retro_vhs_noise", cJSON_CreateNumber(s->retro_vhs_noise));
+    put(display, "retro_vhs_cut", cJSON_CreateNumber(s->retro_vhs_cut));
+    put(display, "retro_vhs_slip", cJSON_CreateNumber(s->retro_vhs_slip));
+    put(display, "retro_vhs_bars", cJSON_CreateNumber(s->retro_vhs_bars));
     put(display, "widescreen", cJSON_CreateString(port_shape_choice(s->widescreen) != NULL
                                                       ? port_shape_choice(s->widescreen)->name
                                                       : port_shape_choice(PORT_SHAPE_4_3)->name));
@@ -867,6 +997,7 @@ void port_settings_save(void) {
     put(display, "native_draw", cJSON_CreateString(s->native_draw ? "on" : "off"));
     put(display, "native_sky", cJSON_CreateString(s->native_sky == PORT_SKY_PS2 ? "ps2" : "modern"));
     put(display, "reflection_clip", cJSON_CreateBool(s->reflection_clip));
+    put(display, "arachnophobia", cJSON_CreateBool(s->arachnophobia));
     put(display, "presenter", cJSON_CreateString(s->presenter == PORT_PRESENTER_VULKAN ? "vulkan" : "sdl"));
     put(display, "scene_depth", cJSON_CreateString(port_scene_depth(s->scene_depth) ? port_scene_depth(s->scene_depth)->name : "high"));
     audio = section("audio");
@@ -886,13 +1017,19 @@ void port_settings_save(void) {
     put(section("mods"), "weapon_ready", cJSON_CreateBool(s->weapon_ready));
     put(section("mods"), "turn_speed", cJSON_CreateNumber(s->turn_speed));
     put(section("mods"), "instant_smith", cJSON_CreateBool(s->instant_smith));
+    put(section("mods"), "smith_jobs", cJSON_CreateBool(s->smith_jobs));
     put(section("mods"), "attack_tracking", cJSON_CreateNumber(s->attack_tracking));
+    port_mods_settings_write(section("mod_list")); /* the Mods page's choices (port/include/port/mods.h) */
     put(section("mods"), "sidestep_room", cJSON_CreateNumber(s->sidestep_room));
     port_stats_settings_write(section("mods")); /* the extended stats mod */
     port_automap_settings_write(section("mods")); /* the automap mod */
     port_hands_settings_write(section("mods")); /* the hands mod */
     if (port_hud_any_moved() || cJSON_GetObjectItemCaseSensitive(document, "hud_layout") != NULL) {
         port_hud_layout_settings_write(section("hud_layout")); /* the HUD layout (PLAN 7.13) */
+    }
+    port_hud_fade_settings_write(section("mods")); /* the HUD's fade when idle */
+    if (s->language[0] != 0) {
+        put(section("game"), "language", cJSON_CreateString(s->language));
     }
     overlay = section("overlay");
     put(overlay, "pause_when_open", cJSON_CreateBool(s->pause_when_open));

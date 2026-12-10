@@ -80,7 +80,7 @@ public:
     bool exact_z() const {
         return exact_z_;
     }
-    // (exact Z) its decals' depth settled after them (Material::settle; settle_run, or own_depth_after where nearer),
+    // (exact Z) its decals' depth settled after them (Material::settle; settle_run),
     // else left with the top fine part they were tested with (port/scene_depth.h's PORT_SCENE_DEPTH_UNSETTLED)
     bool settle_decals() const {
         return settle_decals_;
@@ -190,9 +190,7 @@ private:
         // (exact Z's decals settled, record_settled) the stencil: none, decal_won set where the call passes, or drawn
         // only where it is set and cleared there
         // (own_first: no stencil; program 0x280's decals' own depth drawn before the run, which writes none: settle_run)
-        // (own_after, PORT_SCENE_DEPTH_NEARER: no stencil; the run writes no depth, then its own depth where nearer than
-        // what is there: own_depth_after)
-        enum class Stencil : uint8_t { off, mark_won, reset_won, own_first, own_after } stencil = Stencil::off;
+        enum class Stencil : uint8_t { off, mark_won, reset_won, own_first } stencil = Stencil::off;
     };
     struct RunState {
         bool open = false, after_clear = false;
@@ -244,14 +242,14 @@ private:
     bool settles(const Pass &pass, const Material &m, uint32_t record) const;
     void settle_run(const Pending &r, Vulkan::CommandBuffer &c);
     void own_depth_first(const Pending &r, Vulkan::CommandBuffer &c);
-    void own_depth_after(const Pending &r, Vulkan::CommandBuffer &c);
-    // (own_depth_first's and own_depth_after's) the run's calls again with no colour and their own depth, by compare
+    // (own_depth_first's) the run's calls again with no colour and their own depth, by compare
     void own_depth(const Pending &r, VkCompareOp compare, Vulkan::CommandBuffer &c);
     void draw_run(const Pending &r, Vulkan::CommandBuffer &c); // (the run's calls: one draw, or one indirect draw)
     void bind_records(const Pass &pass, const Draw &d, Vulkan::CommandBuffer &c);
     void bind_own(const Scene &scene, const Pass &pass, const Draw &d, const Material &m, Vulkan::CommandBuffer &c);
     void push_record(Vulkan::CommandBuffer &c, uint32_t record);
     void full_barrier(Vulkan::CommandBuffer &c);
+    void slow_gpu(Vulkan::CommandBuffer &c); // (developers', KF4_DIAG_GPU_COPIES)
     void pass_to_pass_barrier(Vulkan::CommandBuffer &c);
     void make_programs();
     // (a picture between's, record's picture) an image's stand-in, or itself; the picture's buffer at set 0's binding;
@@ -285,9 +283,9 @@ private:
 
     Vulkan::Device &device_;
     pcr::GpuTimes &times_;
+    const Vulkan::BufferDomain scene_domain_; // the buffers made each scene (scn_draw.cpp, scene_buffer_domain)
     bool dynamic_ds_ = false, dynamic_blend_ = false, first_draw_ok_ = false, exact_z_ = false;
-    // (PORT_SCENE_DEPTH_NEARER: the decals other than 0x280's settled by own_depth_after, not settle_run)
-    bool settle_decals_ = false, settle_nearer_ = false;
+    bool settle_decals_ = false;
     const bool time_clears_ = getenv("KF4_SCN_TIME_CLEARS") && atoi(getenv("KF4_SCN_TIME_CLEARS")) != 0;
     // by Program: the plain fragment shader, the one tested before it (pcr_prim_early.frag), the first-draw image's
     // (scn_first_draw.frag) and the shadows' darkening (pcr_prim.frag with SCN_FIRST_DRAW)
@@ -311,6 +309,7 @@ private:
     // (settle_run's viewport: the depth of the largest Z of the 16-bit Z buffers, the settled decals', Z * 2^-24)
     static constexpr float own_depth_most_ = 65535.0f / 16777216.0f; // (slice 3d: pcr_nd280.vert and pcr_prim_early.frag with SCN_FUSE_280)
     Vulkan::ImageHandle dummy_uint_, dummy_float_;
+    Vulkan::ImageHandle slow_gpu_images_[2]; // (KF4_DIAG_GPU_COPIES: slow_gpu)
     Vulkan::BufferHandle zeros_, no_clut_, no_trace_;
     Vulkan::BindlessDescriptorPoolHandle table_pool_;
     Vulkan::BindlessDescriptorSet table_{};

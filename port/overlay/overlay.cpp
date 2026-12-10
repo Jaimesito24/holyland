@@ -29,6 +29,9 @@
 
 #include "automap_view.h" // the automap mod
 #include "update_badge.h" // a new release, found by the launcher
+#ifdef KF4_HAVE_PLAYER_UI
+#include "../ui/ui_assets.hpp" // the menu's Mincho, carried inside the game
+#endif
 
 extern "C" {
 #include "port/automap.h"
@@ -50,13 +53,13 @@ float applied_ui_scale = 1.0f; // settings.json's overlay scale, as the style wa
 std::string ini_path;
 
 // KF4_OVERLAY_SHOT: what a picture shows
-enum class ShotKind { ui, closed, map, mini, menu, profiler };
+enum class ShotKind { ui, closed, shown, map, mini, menu, profiler };
 
 const struct {
     const char *name;
     ShotKind kind;
-} shot_names[] = {{"closed", ShotKind::closed}, {"map", ShotKind::map},   {"mini", ShotKind::mini},
-                  {"menu", ShotKind::menu},     {"profiler", ShotKind::profiler}};
+} shot_names[] = {{"closed", ShotKind::closed}, {"shown", ShotKind::shown}, {"map", ShotKind::map},
+                  {"mini", ShotKind::mini},     {"menu", ShotKind::menu},   {"profiler", ShotKind::profiler}};
 
 struct Shot {
     ShotKind kind;
@@ -81,14 +84,27 @@ void load_font() {
         "/usr/share/fonts/liberation-sans-fonts/LiberationSans-Regular.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
     };
+    bool loaded = false;
     for (const char *path : candidates) {
         if (FILE *file = std::fopen(path, "rb")) {
             std::fclose(file);
-            if (io.Fonts->AddFontFromFileTTF(path, 18.0f))
-                return;
+            if (io.Fonts->AddFontFromFileTTF(path, 18.0f)) {
+                loaded = true;
+                break;
+            }
         }
     }
-    io.Fonts->AddFontDefault();
+    if (!loaded)
+        io.Fonts->AddFontDefault();
+#ifdef KF4_HAVE_PLAYER_UI
+    // the letters the system's font lacks (the Japanese disc's words, port/own_text.h) from the menu's Mincho
+    if (const UiAsset *mincho = ui_asset("fonts/HolylandMincho.ttf")) {
+        ImFontConfig config;
+        config.MergeMode = true;
+        config.FontDataOwnedByAtlas = false; // (the game's own array, never freed)
+        io.Fonts->AddFontFromMemoryTTF(const_cast<unsigned char *>(mincho->data), int(mincho->size), 18.0f, &config);
+    }
+#endif
 }
 
 // Windows' display scaling (150% is 1.5), as the window is in the screen's own pixels
@@ -137,8 +153,8 @@ void parse_shot(const std::string &item) {
             return;
         }
     }
-    std::fprintf(stderr, "[overlay] KF4_OVERLAY_SHOT: no picture called %s (closed, map, mini, menu, profiler, "
-                         "ui-<tab>)\n",
+    std::fprintf(stderr, "[overlay] KF4_OVERLAY_SHOT: no picture called %s (closed, shown, map, mini, menu, "
+                         "profiler, ui-<tab>)\n",
                  name.c_str());
 }
 
@@ -163,6 +179,8 @@ void shot_open() {
     const Shot &shot = shots[shot_next];
     if (port_vblank_count() < shot.vblank)
         return;
+    if (shot.kind == ShotKind::shown) // (the window as it is: nothing opened or closed)
+        return;
     // the player menu opened (and its keys pressed) once a picture, not each vblank until it is taken
     static size_t ui_shown_for = SIZE_MAX;
     if (ui_shown_for != shot_next) {
@@ -185,7 +203,7 @@ void shot_write(const uint32_t *pixels, int width, int height) {
     if (pixels != nullptr) {
         const char *dir = port_options.dump_dir ? port_options.dump_dir : ".";
         char path[4096];
-        if (shot.kind == ShotKind::ui || shot.kind == ShotKind::closed) // one picture each
+        if (shot.kind == ShotKind::ui || shot.kind == ShotKind::closed || shot.kind == ShotKind::shown) // one each
             std::snprintf(path, sizeof(path), "%s/overlay_%s.png", dir, shot.name.c_str());
         else // the map's, the menu's and the profiler's: one a vblank
             std::snprintf(path, sizeof(path), "%s/overlay_%s_%llu.png", dir, shot.name.c_str(),
@@ -263,6 +281,9 @@ extern "C" void port_overlay_init(void *sdl_window, void *sdl_renderer) {
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGuiIO &io = ImGui::GetIO();
+    // Controls own cursor visibility. The SDL backend would otherwise show it again every frame,
+    // even when ImGui is only drawing the minimap or stats during controller play.
+    io.ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
     // window places (the extended stats panel's) are kept beside settings.json; not for test pictures, which start
     // the same each time
     ini_path = std::string(port_data_dir()) + "/overlay.ini";
@@ -319,7 +340,10 @@ extern "C" int port_overlay_visible(void) {
 }
 
 extern "C" int port_overlay_each_picture(void) {
-    return port_player_ui_visible() || (ready && shot_pending());
+    // The full map holds the game: no pictures come while it is open, so the pictures' thread would show nothing
+    // and the map, drawn again each vblank as it is hovered, zoomed and dragged, would stay as it opened (above 60
+    // pictures a second, since cc421100). The game's thread draws the window each vblank instead, as at 60.
+    return port_player_ui_visible() || (ready && (shot_pending() || port_automap_full_open()));
 }
 
 extern "C" void *port_overlay_draw_data(void) {
@@ -354,10 +378,12 @@ extern "C" int port_overlay_holds_input(void) {
 extern "C" int port_overlay_paused(void) {
     // (the first-start setup holds the game still whatever the setting: it opens over the game's start)
     bool pause = port_settings.pause_when_open || port_player_ui_setup_open();
-    return ready && !shot_mode && ((port_player_ui_open() && pause) || port_automap_holds_game());
+    // (port_player_ui_pauses: the menu, or a mod's page in its place)
+    return ready && !shot_mode && ((port_player_ui_pauses() && pause) || port_automap_holds_game());
 }
 
 extern "C" void port_overlay_vblank(void) {
+    port_player_ui_vblank(); // (not ImGui's: the player menu's, whether or not it draws)
     if (!ready)
         return;
     port_stats_overlay_update(); // the extended stats mod (port/overlay/stats_panel.cpp)

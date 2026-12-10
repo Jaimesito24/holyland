@@ -30,8 +30,12 @@
 | `pgo_train.py` | a release build with profile-guided optimisation: built to write a profile, trained at four spots, built again with it (below) |
 | `build_cost.py` | each thread's CPU time in play at a map for several builds, alternated, from `sampler/profile.py`'s runs, and the part of it not spent spinning (the game's thread waits for DMA in a spin); below |
 | `make_font_letters.py` | the English letters of the sharper font drawn from IPA Mincho into `port/gs/shared/font_letters_data.h` (committed; made again only to change the letters): `python3 tools/make_font_letters.py path/to/ipam.ttf [--preview out.png]`; third_party/ipa-fonts/README.md, port/gs/shared/font_sheet.h |
+| `make_disc_fixes.py` | the data fixes that make another release's archive members the USA release's where they are not language, into `port/platform/disc_fixes_data.h` (committed; made again only for a new release): `python3 tools/make_disc_fixes.py --us US.iso --other JP.iso --other PAL.iso` (about a minute); docs/port/DISCS.md |
 | `make_text_pictures.py` | the menu's word pictures (its buttons and button hints) drawn again in IPA P Mincho: their hashes, where their words are, and the letters, into `port/gs/shared/text_pictures_data.h` (committed; made again only to change the words or letters): `python3 tools/make_text_pictures.py --iso path/to/kfiv_us.iso` (needs Pillow and pycdlib); port/gs/shared/text_pictures.h |
+| `arachnophobia_puppy.py` | the picture Arachnophobia mode draws in a spider's place (game/arachnophobia.h): `game/arachnophobia_puppy.png` as 256 colours in a 256 x 256 square, into `game/arachnophobia_puppy.inc` (committed; made again only to change the picture): `python3 tools/arachnophobia_puppy.py [--trim SOURCE.png]` (`--trim` first cuts a new picture down to what is not transparent and writes it as the .png; needs Pillow) |
 | `record_input.py`, `record_input.bat` | a session recorded as it is played (`--record-input`, the player's settings and PC controls on) and replayed headless, byte for byte: to see what a player saw, and to bisect it (below) |
+| `own_text.py` | Holyland's own words: `check` (the `own_text_complete` test) finds the English the code shows and names any a language in `port/text/` lacks, a format whose conversions differ, and text translated in pieces; `list`, `missing LANG` (JSON to translate), `merge LANG FILE.json`, `tidy` (unused ones dropped); docs/port/DISCS.md, "Holyland's own words" |
+| `text_glossary.py` | the three discs' menu words, item names and spell names side by side (US, the European disc's five languages, Japanese) as a table, for translating Holyland's own words in the disc's terms: `python3 tools/text_glossary.py --us US.iso --europe PAL.iso --japan JP.iso > glossary.tsv` |
 | `build_rev.cmake` | (the build runs it) writes `build_rev.h`, the commit a GS capture names |
 
 ## record_input.py: record a session, replay it, bisect
@@ -449,3 +453,10 @@ at each pixel, the GS's arithmetic in the shader as a ceiling: docs/plans/scene-
 `glslangValidator` is). No game and no disc: plain layers on targets of the PC renderer's size and formats (8 and 16
 bits a channel, 1 to 8 samples), one state changed at a time, ms a layer by the clock. For telling the card's limit
 from the renderer's doing; the results of 2026-11-14 are in `docs/port/PC_OPTIMIZATION.md`.
+
+## lowend.sh: run as on a weak laptop
+
+Linux, AMD GPU. `tools/lowend.sh out/linux-clang/kf4 --disc <image>` gives the command 2 cores (4 threads), caps the
+CPU at 2000 MHz and holds the GPU in its lowest power state until it ends (`LOWEND_MHZ`, `LOWEND_CORES`). The clock
+limits need sudo and slow the whole PC meanwhile; a reboot clears them too. It is a rough stand-in, not real weak
+hardware (the script's header says what it misses).

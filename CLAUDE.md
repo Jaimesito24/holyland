@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Holyland (named Darker Reality from 2026-11-18 to 2026-11-20) is a native PC port (Windows, Linux; 64-bit) of King's Field IV, built from the
 [kfiv-decomp](https://github.com/Voicedrew11/kfiv-decomp) decompilation of the PS2 game. The game's own
-C is compiled as is (with patches); `port/` stands in for the PS2 beneath it. No game data is in the repo:
+C is compiled as is (with patches); `port/` stands in for the PS2 beneath it. Any of the North American, European or Japanese discs plays (docs/port/DISCS.md). No game data is in the repo:
 running needs the owner's disc image (`--disc <iso, chd or folder>` or `KF4_DISC`).
 
 `README.md` is out of date (it still says "step 0"). Trust the code and the git log.
@@ -13,7 +13,7 @@ running needs the owner's disc image (`--disc <iso, chd or folder>` or `KF4_DISC
 
 ```sh
 git submodule update --init                # decomp/ and third_party/parallel-gs
-cmake --preset linux-clang                 # or linux-gcc, windows-clang (llvm-mingw); output in out/<preset>/
+cmake --preset linux-clang                 # or linux-gcc, windows-clang (llvm-mingw), macos-clang; output in out/<preset>/
 cmake --build out/linux-clang
 ctest --test-dir out/linux-clang           # all unit tests
 ctest --test-dir out/linux-clang -R pcr_gif   # one test (names: add_test in CMakeLists.txt)
@@ -21,9 +21,12 @@ out/linux-clang/kf4 --disc <image> [--renderer pc|gs] ...
 out/linux-clang/kf4 --help                 # every option
 ```
 
-- Release builds: the `*-release` presets (LTO, no frame pointers, `KF4_PLAYER_BUILD`: Depth fixed at Low) and `tools/pgo_train.py` (PGO); check one against
+- Release builds: the `*-release` presets (LTO, no frame pointers, `KF4_PLAYER_BUILD`: draw distance fixed at 1x) and `tools/pgo_train.py` (PGO); check one against
   the developers' build with `tools/build_compare.py` (`tools/README.md`, "A release build").
+- The renderers' shaders are made by the build, not committed: it needs `glslangValidator` and Python 3.
 - The game code is GNU C: MSVC `cl` cannot build it.
+- macOS (Apple Silicon, MoltenVK): `docs/port/MACOS.md` (Homebrew's cmake ninja glslang sdl3 molten-vk; everything
+  for it is behind `__APPLE__`/`__aarch64__` or `if(APPLE)`, so Windows and Linux build as without it).
 - SDL3 (3.2 or newer; releases pin 3.4.20 in `packaging/toolchain.lock`): Fedora's `SDL3-devel`, or `-DSDL3_DIR=<its lib/cmake/SDL3>`
   (Windows: SDL3's MinGW build). Without it the game builds with no window, input or sound.
 - Sanitizers: `-DKF4_SANITIZE=address,undefined` (or `thread`). Use clang (`out/linux-clang-asan`,
@@ -42,7 +45,7 @@ only `--headless`. A headless run or one with a pad script (`--input`) does not 
 screen, and sizes things for 60 pictures a second: on 2026-11-13 headless runs at a simulated 240 Hz showed 3.7 GB of
 GPU memory and no hang where the owner's real play (unlocked, cap 500) held 8 GB and hung the card.
 
-- A scripted run reads settings with `KF4_READ_SETTINGS=1`. Point `KF4_DATA_DIR` at a copy of `~/.local/share/holyland`
+- A scripted run reads settings with `KF4_READ_SETTINGS=1`. Point `KF4_DATA_DIR` at a copy of `~/.local/share/holyland` (macOS: `~/Library/Application Support/Holyland`)
   so the owner's files are not written. Not `KF4_OVERLAY_SHOT`: it reads settings too but hides the window.
 - The window must be on the screen: the owner should be able to see the run.
 - Leave out `--headless`; keep `--input tests/newgame.pad --teleport ... --invincible --no-audio --saves none`.
@@ -117,6 +120,13 @@ Test scripts in `tools/` (see `tools/README.md`): `boot_test.py`, `frame_test.py
   (`port/platform/ee_address.c`, `memory.c`).
 - Save states are exact but tied to one build. Quick saves (F2/F4) are the game's own save and survive
   updates.
+- Discs (`docs/port/DISCS.md`): the North American, European and Japanese discs all play, in any language the disc
+  has (`--language`, F1 General Language). `port/platform/disc_release.c` picks the archive and maps the game's names
+  to it; `port/platform/disc_fixes.c` makes every member that is not language the North American one's, from hashes
+  and small edits made by `tools/make_disc_fixes.py`.
+- Mods (`port/platform/mods.c`, `docs/port/MODS.md`): `<data folder>/mods/<mod>/files/` (whole KF4.DAT members) and
+  `text.json` (messages, item and spell names), read after the disc opens. `port_disc_replace_member` serves the new
+  contents from memory past the disc's end and changes KF4.DAT's table as it is read; the game code is unchanged.
 - No memory card: the save points' three saves are files (`<data folder>/saves/saveN.kf4save`, `--saves DIR|none`).
   `game/saves.c` stands in for the game's card layer (`save/save_card.c` and `save/mc.c` are left out of the
   build) and `port/platform/save_files.c` writes the files; the save and load screens skip choosing a card.

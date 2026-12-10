@@ -27,10 +27,15 @@ is not borrowed.
   key, read again each picture as the request is taken (`port_player_ui_notice_follow`), the debugging tools' messages
   and a problem report's progress (`port_player_ui_notice`). "Preparing shaders... N%" (`#building`, in the middle)
   while the game waits for the pipelines made before play (`port_gs_shaders_building`).
-- **Key bindings**: a row for each action in use, with its three slots (two keys or mouse buttons, a controller
-  button). Left / Right choose the slot, Enter (or a click on a slot) waits for the next key or button
+- **Key bindings**: a row for each action in use, with its four slots (two keys or mouse buttons, two controller
+  buttons — a face or shoulder button, a trigger, or an extra one such as a paddle when SDL gives it). Left / Right choose the slot, Enter (or a click on a slot) waits for the next key or button
   (`port_controls_listen`; `port/sdk/controls.c` takes it before the menu sees it), Delete (a controller's Square,
-  a right click on a slot) empties it, F1 or five seconds stop the waiting.
+  a right click on a slot) empties it, F1 or five seconds stop the waiting. Every row's help is the same, so the page
+  has no help column (2026-12-03): the help is the intro under the title (`SettingTab::intro`, `body.no-help`), with a
+  line under it for the focused row's own help (Reset to Defaults) or "Changed from the default.", and the rows take
+  the width. The controller's slots are narrower than the key slots (one button's picture each); a key slot fits the widest
+  key's picture (Space, 3 U); the action names are a column as wide as the longest (360dp, down to 170dp and "..." if the rows are ever too
+  narrow) with the slots right after it, and the rows and the intro end with the slots (at most 700dp).
 - **Keyboard**: Up / Down (or W / S) move; Left / Right (A / D) change the value in place; Enter (or Space) opens a
   choice's list, turns a toggle over, or does an action; Esc (Backspace) closes the list, then the menu; Q / E (Page
   Up / Down, Tab / Shift+Tab) change the section; Delete empties a binding's slot; F1 closes. F11 still switches full screen.
@@ -112,7 +117,7 @@ game, in the menu's own window, not in the launcher.
   does the same from the command line.
 - **Given to everyone, never asked** (the `granted` table): full screen, vsync on, Bicubic, Keep, internal
   resolution Auto (from the screen's height), anisotropic 16x, texture LOD Auto, the PS2 video fixes at their
-  defaults, and Depth Low (the GPU's: the only one ready for players).
+  defaults, and Depth High (Current Settings keeps the player's).
 - **Controls**: Input Device (keyboard and mouse, or a controller: chosen from whether one is connected) only
   chooses which rows the page shows; both always work.
 - **Previews** (`port/ui/setup_view.cpp`), over the focused row's help: what the sticks and keys do (Controls); a
@@ -132,7 +137,8 @@ The presets, for the owner to look over:
 | anti-aliasing | FXAA | SMAA | SMAA T2x |
 | font | Original | IPA Mincho | IPA Mincho |
 | twin-stick | off | on | on |
-| attack tracking | 1x | Auto | Auto |
+| stick turn speed | 1x | 1x | 1x |
+| attack tracking | Auto | Auto | Auto |
 | door speed / auto-loot gold | 1x / off | 1x / off | 1x / on |
 | quick slots | off | off | on |
 | instant smith | off | off | off |
@@ -144,12 +150,10 @@ A new page is an entry in `pages` (its rows by section id and label, and a `Prev
 entry in `presets`; neither needs code. `ctest -R ui_setup` checks the flow on stand-in rows; the start's check
 checks the tables against the real rows.
 
-**Depth in a player build**: with `KF4_PLAYER_BUILD` (the `*-release` presets and the launcher's build,
-`launcher/build_local.cpp`) Depth's Medium and High are dimmed (a `Choice`'s `enabled`, which the model passes over
-and the list refuses), its help says why, and settings.json's depth is read as Low (`port_scene_depth_locked`,
-`port/include/port/scene_depth.h`). `--scene-depth` still chooses. Developers' builds keep all three. The draw
-distance is held the same way at 1x (`port_draw_distance_locked`, `port/include/port/platform.h`; `--draw-distance`
-still chooses).
+**Draw distance in a player build**: with `KF4_PLAYER_BUILD` (the `*-release` presets and the launcher's build,
+`launcher/build_local.cpp`) the draw distance is held at 1x (`port_draw_distance_locked`,
+`port/include/port/platform.h`; `--draw-distance` still chooses). Depth's two levels, High and Low, are open in every
+build.
 
 ## Files
 
@@ -191,10 +195,15 @@ Add a `SettingRow` to its tab's array in `port/ui/settings_rows.cpp`: label, hel
 (text for the value: "Auto (2x)"), `shown` (hide the row), `enabled` (dim it), `overridden` (the command line chose
 this run's value), `note` (a changing line under the help: the cheats' last message). A `binding` row names its
 `action` (a `PortAction`) and is shown while `port_controls_action_used`; the Key Bindings rows are made from
-`ACTION_COUNT`, with a heading before each group in `binding_groups`. A new section is a new entry in `tabs`; its own `shown`
+`ACTION_COUNT`, with a heading before each group in `binding_groups`. A new section is a new entry in `tabs`; its `intro` (words under the title) replaces the help column for a
+section whose rows all share one help; its own `shown`
 hides it (Cheats is hidden until the player clicks the Holyland logo five times in a row, each within 1.5 s, which
 sets `cheats_shown` in settings.json; five more hide it again). Nothing
 else changes: the model and the page take any row.
+
+A row's label and help are English and shown in the language played (docs/port/DISCS.md, "Holyland's own words"):
+add their translations to `port/text/*.inc` (`python3 tools/own_text.py missing fr`, then `merge`), using the disc's
+terms. A `describe` that builds text from numbers uses one format through `port_own_text`.
 
 ## The look
 
@@ -219,8 +228,9 @@ picture.
 - Pictures without anyone at the screen: `KF4_OVERLAY_SHOT=ui-<tab>[:keys]@vblank,...` opens the menu on a tab,
   presses the keys once (`up down left right confirm back next previous clear`, separated by `.`; `xbox`,
   `playstation`, `nintendo` or `keyboard` show the prompts as if that was used last; `ui-setup-<page>[:keys]` shows the
-  setup on that page (`welcome controls picture play hands ready`); the sections are `display graphics controls keys gameplay interface general cheats`, `cheats` only with `"overlay": {"cheats_shown": true}` in the data folder's settings.json), and writes
-  `overlay_ui-<tab>[:keys].png` into `--dump-dir`. Use a scratch `KF4_DATA_DIR`, since the keys change settings and
+  setup on that page (`welcome controls picture play hands ready`); the sections are `display graphics controls keys gameplay interface general mods cheats`, `cheats` only with `"overlay": {"cheats_shown": true}` in the data folder's settings.json), and writes
+  `overlay_ui-<tab>[:keys].png` into `--dump-dir`. `shown@vblank` pictures the window as it is, opening and closing
+  nothing (a page the game opened itself, such as a mods site link's). Use a scratch `KF4_DATA_DIR`, since the keys change settings and
   the run writes them:
 
   ```sh

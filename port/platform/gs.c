@@ -31,6 +31,7 @@
 
 #ifdef KF4_HAVE_PARALLEL_GS
 int port_gs_backend_open(void);
+void port_gs_backend_close(void);
 size_t port_gs_backend_state_size(void);
 void port_gs_backend_state(PortStateIo *io);
 void port_gs_backend_gif(int path, const void *data, size_t bytes);
@@ -39,6 +40,7 @@ int port_gs_backend_vsync(const uint64_t *privileged, int field, int want_pixels
 void *port_gs_backend_context(void);
 #include "gs_api.h"
 #endif
+#include "known_uploads.h" /* (PcrImageRun; the calls only with the PC renderer) */
 
 #ifdef KF4_HAVE_PARALLEL_GS
 /* The name of the first key or mouse button an action is bound to, "" when none (main thread) */
@@ -75,7 +77,9 @@ static int glyphs_drawn(int glyphs) {
     }
 }
 
-/* The buttons' style and the keys bound to the face buttons, to the renderer (main thread) */
+_Static_assert(GSN_PAD_SOUTH + PORT_PAD_OTHER == GSN_PAD_NONE, "controls.h's PortPadButton in gsn.h's GSN_PAD_ order");
+
+/* The buttons' style and the keys and controller buttons bound to the face buttons, to the renderer (main thread) */
 static void send_glyphs(int asked_glyphs) {
     int glyphs = glyphs_drawn(asked_glyphs);
     static const int faces[4] = {ACTION_CROSS, ACTION_CIRCLE, ACTION_SQUARE, ACTION_TRIANGLE};
@@ -85,6 +89,7 @@ static void send_glyphs(int asked_glyphs) {
 
     for (int i = 0; i < 4; i++) {
         first_key_of(faces[i], asked.keys[i], sizeof(asked.keys[i]));
+        asked.pads[i] = GSN_PAD_SOUTH + (int)port_controls_pad_button(faces[i]); /* (PORT_PAD_OTHER: GSN_PAD_NONE) */
         atomic_store(&face_widths_u[i], glyphs == GSN_GLYPHS_KEYBOARD ? gsr_key_width_u(asked.keys[i]) : 1.0f);
     }
     gsr_set_glyphs(&asked);
@@ -235,6 +240,7 @@ static int open_pc_renderer(void) {
     port_options.native_aniso = gsr_set_aniso(port_options.native_aniso);
     gsr_set_2d(port_options.native_2d);
     gsr_set_font(port_options.font);
+    gsr_set_disc(port_disc_played());
     send_glyphs(port_options.glyphs);
     gsr_set_layer_z(port_options.native_layer_z);
     gsr_set_native_draw(GSN_NATIVE_DRAW_NATIVE);
@@ -500,6 +506,14 @@ int port_whole_fields(void) {
     return port_options.whole_frame && !port_options.interlaced_menus;
 }
 
+void port_field_screen_begins(void) {
+#ifdef KF4_HAVE_PARALLEL_GS
+    if (have_pc && port_whole_fields()) {
+        gsr_field_screen_begins();
+    }
+#endif
+}
+
 int port_seamless_scroll(void) {
     return port_options.seamless_scroll;
 }
@@ -596,6 +610,36 @@ static void squeeze_register(int path, uint32_t reg, uint8_t *data) {
     }
 }
 
+/* ---- Known uploads (port/gs/shared/known_uploads.h) ------------------------------------------------
+   A feed read straight from EE RAM has its IMAGE tags whose data is whole in it noted as read_gif meets them; the
+   renderer is then handed the feed with those named as known blocks rather than their bytes. */
+#define IMAGE_RUNS_MAX 64
+static PcrImageRun image_runs[IMAGE_RUNS_MAX];
+static size_t image_run_count;
+static int noting_image_runs; /* (read_gif notes them: the feed is from EE RAM, for the renderer) */
+
+static int known_uploads_wanted(void) {
+    static int wanted = -1;
+
+    if (wanted < 0) {
+        const char *v = getenv("KF4_KNOWN_UPLOADS");
+
+        wanted = !(v != NULL && strcmp(v, "0") == 0);
+    }
+    return wanted;
+}
+
+/* Whether the feed was read from EE RAM (not VU1's memory, the scratchpad or a copy), and its EE RAM address */
+static int ee_ram_address_of(const void *data, size_t bytes, uint32_t *address) {
+    uintptr_t at = (uintptr_t)data, base = (uintptr_t)ee_ram;
+
+    if (ee_ram == NULL || at < base || at - base >= EE_RAM_SIZE || bytes > EE_RAM_SIZE - (at - base)) {
+        return 0;
+    }
+    *address = (uint32_t)(at - base);
+    return 1;
+}
+
 /* squeeze: the qwords may be changed (port_widescreen() is on, and they are a copy) */
 static void read_gif(int path, uint64_t *qwords, size_t count, int squeeze) {
     GifPath *p = &gif_paths[path];
@@ -632,6 +676,12 @@ static void read_gif(int path, uint64_t *qwords, size_t count, int squeeze) {
                 p->dwords = nloop * p->nreg;
             } else {
                 p->left = nloop;
+                if (noting_image_runs && image_run_count < IMAGE_RUNS_MAX && nloop != 0 && nloop <= count - i - 1) {
+                    image_runs[image_run_count].tag_qword = (uint32_t)i;
+                    image_runs[image_run_count].qwords = nloop;
+                    image_runs[image_run_count].eop = p->eop;
+                    image_run_count++;
+                }
             }
             p->in_packet = !(p->eop && p->left == 0);
             i++;
@@ -701,7 +751,10 @@ int port_gs_path_idle(int path) {
 
 void port_gs_gif(int path, const void *data, size_t bytes) {
     uint64_t start = port_options.stats ? port_ticks() : 0;
+    uint32_t ee_address = 0;
 
+    image_run_count = 0;
+    noting_image_runs = have_pc && known_uploads_wanted() && ee_ram_address_of(data, bytes, &ee_address);
     if (port_widescreen()) {
         /* a copy, squeezed (the game's packets are its own, and may be sent again) */
         static uint64_t *copy;
@@ -737,7 +790,12 @@ void port_gs_gif(int path, const void *data, size_t bytes) {
     if (have_gs) {
         port_gs_backend_gif(path, data, bytes);
     }
-    if (have_pc) {
+    if (have_pc && image_run_count != 0) {
+        size_t named_bytes = 0;
+        const void *named = pcr_known_uploads_rewrite(data, bytes, ee_address, image_runs, image_run_count, &named_bytes);
+
+        gsr_gif_named(path, named, named_bytes, bytes);
+    } else if (have_pc) {
         gsr_gif(path, data, bytes);
     }
 #endif
@@ -1043,7 +1101,7 @@ int port_hint_parts(float x0, float x1, float y0, float y1, float u0, float u1, 
     for (int i = 0; i < 4; i++) {
         widths_u[i] = atomic_load(&face_widths_u[i]);
     }
-    count = gsr_hint_parts(&sprite, widths_u, out);
+    count = gsr_hint_parts(&sprite, widths_u, port_disc_played(), out);
     for (int i = 0; i < count; i++) {
         parts[i] = (PortHintPart){out[i].x0, out[i].x1, out[i].u0, out[i].u1, out[i].v0, out[i].v1};
     }
@@ -1056,7 +1114,7 @@ int port_hint_parts(float x0, float x1, float y0, float y1, float u0, float u1, 
 
 void port_gs_glyph_keys_changed(void) {
 #ifdef KF4_HAVE_PARALLEL_GS
-    if (glyphs_drawn(port_options.glyphs) == GSN_GLYPHS_KEYBOARD) {
+    if (glyphs_drawn(port_options.glyphs) != GSN_GLYPHS_ORIGINAL) { /* (every style but the disc's shows bindings) */
         port_gs_set_glyphs(port_options.glyphs);
     }
 #endif
@@ -1161,9 +1219,20 @@ void port_gs_state_records(void (*emit)(uint32_t type, const void *data, size_t 
 #endif
 }
 
+/* (on the DMA thread, the only one that talks to paraLLEl-GS) */
+static void close_gs(void *unused) {
+    (void)unused;
+    have_gs = 0;
+    port_gs_backend_close();
+}
+
 void port_gs_finish(void) {
     while (backend && port_gs_vsync_pending()) {
         port_dmac_wake();
+    }
+    /* (paraLLEl-GS's shader compiles stopped before exit unloads the driver: issue 340) */
+    if (have_gs) {
+        port_dmac_call(close_gs, NULL);
     }
 #ifdef KF4_HAVE_PARALLEL_GS
     /* (the renderer's thread done before exit's handlers run: pcr_settle) */

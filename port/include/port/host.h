@@ -37,6 +37,8 @@ typedef uint32_t EEWord;
 #define EE_RAM_AT(T, ee_address) ((T)(ee_ram + (uint32_t)(ee_address)))
 
 void *ee_static_ptr_of(EEWord word);
+/* The same, NULL for an address the PC never handed out (one from outside, as a mod's) */
+void *ee_static_ptr_try(EEWord word);
 static inline void *ee_ptr_of(EEWord word) {
     if (word == 0) {
         return (void *)0;
@@ -159,6 +161,12 @@ int port_whole_frame(void);
    down (pcr.cpp's drawing_scale). */
 int port_whole_fields(void);
 
+/* port_field_screen_begins(): (the game's thread, after sceGsSyncPath) what the game draws from here on is a screen
+   drawn as fields, though the display shows field mode only from the game's next display settings: the PC renderer
+   draws it at the field screens' scale from now (pcr_field_screen_begins). The menu's backdrop
+   (Menu_CopyFrameToTexture), the last frame of play squeezed into a field, keeps the frame's detail. */
+void port_field_screen_begins(void);
+
 /* port_flicker_filter(): 1 while the game draws its flicker filter (port_options.flicker_filter; off by
    default, on with --flicker-filter, --ps2-scanout or the player menu's Graphics tab). Every frame of play
    Game_BlendScreenOffsetDown blends the picture over itself one row lower at half strength, so that a
@@ -219,9 +227,14 @@ float port_turn_speed(void);
    (nor taken off), so there is nothing to come back for, and he asks gold in place of the wait (settings.json's
    mods.instant_smith, the Gameplay page; off by default). Items left with him before keep their wait. */
 int port_instant_smith(void);
+/* port_smith_jobs(): 1 while the smith's Receive lists every item left with him: Receive is open while he holds any, the
+   ones still being worked on are greyed with the time left and can't be taken (settings.json's mods.smith_jobs, the
+   Gameplay page; off by default: retail lists only finished items and refuses Receive with none). */
+int port_smith_jobs(void);
 /* port_attack_tracking_scale(): how many times faster an enemy's attack turns at the player before it strikes, 1 (the
    PS2's) to 4. The setting (settings.json's mods.attack_tracking, the Gameplay page's Difficulty) is a multiplier, or
-   Auto: PORT_ATTACK_TRACKING_MOUSE while the mouse is turning the view (port_mouse_turning), else 1. Read by
+   Auto (the default): PORT_ATTACK_TRACKING_MOUSE while the mouse is turning the view (port_mouse_turning), else the
+   Stick Turn Speed's multiplier (port_twin_stick_view_scale: 1 unless twin-stick play has it faster). Read by
    game/attack_tracking.c (game/attack_tracking.h). */
 float port_attack_tracking_scale(void);
 #define PORT_ATTACK_TRACKING_AUTO 0    /* port_options.attack_tracking: Auto; otherwise the multiplier in hundredths */
@@ -336,6 +349,10 @@ int port_native_sky(void);
    (vu1_mirror_plane, port/render/vu1_record.hpp); the PS2 path's draws (VU1's packets, the CPU's near cut) are
    not. Off: the PS2's picture. */
 int port_reflection_clip(void);
+/* port_arachnophobia(): 1 while Arachnophobia mode is on (--arachnophobia on|off, settings.json display.arachnophobia,
+   the player menu's Graphics tab, live; off by default): each spider is drawn as a picture of a puppy, and its own
+   sounds and effects are left out (game/arachnophobia.h). */
+int port_arachnophobia(void);
 int port_test_dma_wait(void);
 
 /* ---- Opt-in mods the game code reads ---------------------------------------------------------

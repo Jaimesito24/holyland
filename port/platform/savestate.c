@@ -50,6 +50,7 @@
 #include <sys/stat.h>
 #endif
 
+#include "port/disc_release.h"
 #include "port/audio.h"
 #include "port/file_replace.h"
 #include "port/automap.h"
@@ -70,7 +71,7 @@
 #endif
 
 #define STATE_MAGIC "KF4STATE"
-#define STATE_VERSION 1
+#define STATE_VERSION 2 /* 2: the disc */
 #define BLOCK_SIZE 0x400000u
 #define MAX_SAVE_AT 64
 
@@ -84,7 +85,26 @@ typedef struct {
     uint64_t ee_cycle;
     uint64_t body_size;
     uint64_t body_hash;
+    char disc[16];     /* the disc's release and language played: "SLES-50920 fr" (disc_now) */
 } StateHeader;
+
+/* The disc a state is taken with: its release's serial and the language played. Another disc's data, or another
+   language's (its text and fonts are in game memory), is not this state's. */
+static void disc_now(char disc[16]) {
+    const PortDiscInfo *info = port_disc_info();
+
+    memset(disc, 0, 16);
+    snprintf(disc, 16, "%s %s", info->serial != NULL ? info->serial : "?",
+             disc_language_code((DiscLanguage)info->language));
+}
+
+/* whether a state's header names the disc played now */
+static int same_disc(const StateHeader *header) {
+    char disc[16];
+
+    disc_now(disc);
+    return memcmp(disc, header->disc, sizeof(disc)) == 0;
+}
 
 /* the program's image of globals that a state holds (port/platform/state_begin.c) */
 extern char port_state_data_begin[], port_state_data_end[];
@@ -140,12 +160,18 @@ void port_state_request_save(int slot) {
 }
 
 static char request_path[1100]; /* (a save to a file: port_state_request_save_file) */
+static char request_copy_path[1100]; /* (its copy, or "": port_state_request_save_file_and_copy) */
 static char request_load_path[1100]; /* (a load from a file: port_state_request_load_file) */
 
-void port_state_request_save_file(const char *path) {
+void port_state_request_save_file_and_copy(const char *path, const char *copy_path) {
     snprintf(request_path, sizeof(request_path), "%s", path);
+    snprintf(request_copy_path, sizeof(request_copy_path), "%s", copy_path);
     __atomic_store_n(&request_slot, -1, __ATOMIC_RELAXED);
     __atomic_store_n(&request, REQUEST_SAVE, __ATOMIC_RELEASE);
+}
+
+void port_state_request_save_file(const char *path) {
+    port_state_request_save_file_and_copy(path, "");
 }
 
 void port_state_request_load_file(const char *path) {
@@ -290,6 +316,9 @@ const char *port_state_file_usable(const char *path, long long *time) {
     }
     if (header.build_id != build_id()) {
         return "it was saved by another build of the program";
+    }
+    if (!same_disc(&header)) {
+        return "it was saved with another disc or language";
     }
     *time = (long long)header.time;
     return NULL;
@@ -569,6 +598,7 @@ static StateHeader header_now(size_t body_size) {
     header.vblank = port_vblank_count();
     header.ee_cycle = port_ee_cycles();
     header.body_size = body_size;
+    disc_now(header.disc);
     return header;
 }
 
@@ -636,6 +666,9 @@ static const char *read_state(const char *path, StateHeader *header, StateBuffer
         error = "it is a save state of another version";
     } else if (header->build_id != build_id()) {
         error = "it was saved by another build of the program (a state loads only in the build that saved it)";
+    } else if (!same_disc(header)) {
+        error = "it was saved with another disc or language (a state loads only with the disc and language it was "
+                "saved with)";
     } else if ((buffer->data = malloc(header->body_size ? header->body_size : 1)) == NULL ||
                (packed = malloc(BLOCK_SIZE)) == NULL) {
         error = "out of memory";
@@ -686,6 +719,7 @@ static void describe(char *out, size_t size, int slot, const char *path) {
    the write, so it is ended once. The writer touches only its Write until it sets `done`. */
 typedef struct {
     char path[1024];
+    char copy_path[1024]; /* a copy made once it is written, or "" */
     char name[1100];
     int threaded;      /* written by the writer thread (else here: no thread could be started) */
     StateBuffer buffer;
@@ -694,6 +728,7 @@ typedef struct {
     double taken_ms;   /* how long the game waited: the state taken in memory */
     double written_ms; /* the writer's: how long it took */
     int ok;            /* the writer's: 1 when written */
+    int copy_ok;       /* the writer's: 1 when the copy was made */
     int done;          /* set by the writer when it is through (atomic) */
 } Write;
 
@@ -717,10 +752,46 @@ static HANDLE writer;
 static pthread_t writer;
 #endif
 
+/* (the state writer's thread) the file at `from` copied whole to `to`, the old `to` kept if anything fails: 1 when
+   copied */
+static int copy_file(const char *from, const char *to) {
+    char temp[1100];
+    char chunk[1 << 16];
+    FILE *in = fopen(from, "rb");
+    FILE *out;
+    size_t n;
+    int ok;
+
+    if (in == NULL) {
+        return 0;
+    }
+    snprintf(temp, sizeof(temp), "%s.part", to);
+    out = fopen(temp, "wb");
+    if (out == NULL) {
+        fclose(in);
+        return 0;
+    }
+    ok = 1;
+    while (ok && (n = fread(chunk, 1, sizeof(chunk), in)) > 0) {
+        ok = fwrite(chunk, 1, n, out) == n;
+    }
+    ok = ok && !ferror(in);
+    fclose(in);
+    ok = fclose(out) == 0 && ok;
+    if (ok) {
+        ok = port_replace_file(temp, to);
+    }
+    if (!ok) {
+        remove(temp);
+    }
+    return ok;
+}
+
 static void write_and_mark(Write *w) {
     double start = port_wall_seconds();
 
     w->ok = write_state(w->path, &w->buffer, w->header);
+    w->copy_ok = w->ok && w->copy_path[0] != 0 && copy_file(w->path, w->copy_path);
     w->written_ms = (port_wall_seconds() - start) * 1000.0;
     __atomic_store_n(&w->done, 1, __ATOMIC_RELEASE);
 }
@@ -763,6 +834,9 @@ static void finish_write(int until_written) {
         set_message("saved to %s at vblank %llu (%.1f MB, SPU2 frame %llu; the game waited %.0f ms, written in %.0f ms)",
                     w->name, (unsigned long long)w->header.vblank, (double)w->buffer.size / 1048576.0,
                     (unsigned long long)w->spu2_frame, w->taken_ms, w->written_ms);
+        if (w->copy_path[0] != 0) {
+            port_event(w->copy_ok ? "state copied to %s" : "cannot copy the state to %s", w->copy_path);
+        }
     }
     keep_spare(&w->buffer);
     free(w);
@@ -797,8 +871,8 @@ static void start_write(Write *w) {
     }
 }
 
-/* 1 when done (or given up), 0 when it has to wait for a later vblank */
-static int save(int slot, const char *file) {
+/* 1 when done (or given up), 0 when it has to wait for a later vblank. copy_path: "" or a copy made once written. */
+static int save(int slot, const char *file, const char *copy_path) {
     char path[1024];
     char name[1100];
     const char *why = unavailable();
@@ -844,6 +918,7 @@ static int save(int slot, const char *file) {
         return 1;
     }
     snprintf(w->path, sizeof(w->path), "%s", path);
+    snprintf(w->copy_path, sizeof(w->copy_path), "%s", copy_path);
     snprintf(w->name, sizeof(w->name), "%s", name);
     w->buffer = job.buffer;
     w->header = header_now(job.buffer.size);
@@ -921,12 +996,12 @@ void port_state_host(void) {
     } else if (kind == REQUEST_SAVE) {
         int slot = __atomic_load_n(&request_slot, __ATOMIC_RELAXED);
 
-        if (save(slot, slot < 0 ? request_path : NULL)) {
+        if (save(slot, slot < 0 ? request_path : NULL, slot < 0 ? request_copy_path : "")) {
             __atomic_compare_exchange_n(&request, &kind, REQUEST_NONE, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
         }
     }
     while (save_at_next < save_at_count && save_at[save_at_next].vblank <= port_vblank_count()) {
-        if (!save(save_at[save_at_next].slot, save_at[save_at_next].path)) {
+        if (!save(save_at[save_at_next].slot, save_at[save_at_next].path, "")) {
             break;
         }
         save_at_next++;

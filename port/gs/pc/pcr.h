@@ -54,6 +54,9 @@ int pcr_gpu_kind(void);
 /* The GS's input, worked on by the PC renderer's thread in the order sent; pcr_wait returns once it has
    done everything sent before */
 void pcr_gif(int path, const void *data, size_t bytes);
+/* As pcr_gif, for a feed with known blocks named in it (port/gs/shared/known_uploads.h): game_bytes is the size of the
+   game's packets it stands for, which the frames' stretches are counted in (frame_interp.c's packet_bytes) */
+void pcr_gif_named(int path, const void *data, size_t bytes, size_t game_bytes);
 /* (gs.c's own packets at a vblank, among its pictures: frame_interp.c's replays, the fields' screens) as pcr_gif, never
    taken ahead of a picture between (the scene renderer's slice 5) */
 void pcr_gif_vblank(int path, const void *data, size_t bytes);
@@ -94,6 +97,11 @@ void pcr_set_present_scale(int width, int height, float sharpen);
 int pcr_display_rect(const uint64_t *privileged, GsnRect *rect);
 void pcr_read_rect(const GsnRect *rect, uint32_t *rgba);
 
+/* (the game's thread, its packets before sent) A screen the game draws as fields begins before the display shows it in
+   field mode: drawn at the field screens' scale from here on (pcr.cpp's drawing_scale). The menu's backdrop, copied
+   from the last frame of play before the menu's first display settings are put. */
+void pcr_field_screen_begins(void);
+
 /* The settings: kept for the steps that draw; the counts returned are those the PC renderer will use */
 void pcr_set_scale(int x_scale, int y_scale);
 void pcr_set_lod(int mode);
@@ -103,11 +111,13 @@ void pcr_set_2d(int mode);
 void pcr_set_font(int font);
 /* The controller's buttons the menus show (GSN_GLYPHS_* and the keys, gsn.h), from the next vblank (any thread) */
 void pcr_set_glyphs(const GsnGlyphs *glyphs);
+/* The disc and language played, "SLES-50920 de" (port_disc_played): whose word pictures and font sheets are redrawn */
+void pcr_set_disc(const char *disc);
 /* How wide a key (port_controls_binding_label's name) is on a real keyboard, in U: 1 a letter key's (any thread) */
 float pcr_key_width_u(const char *key_name);
 /* A hint drawn in parts, its button shown as its key at the key's width (widths_u: each face button's, in GsnGlyphs' order):
    how many parts it wrote, 0 when it is drawn as it is (any thread) */
-int pcr_hint_parts(const GsnHintSprite *sprite, const float widths_u[4], GsnHintPart parts[GSN_HINT_PARTS]);
+int pcr_hint_parts(const GsnHintSprite *sprite, const float widths_u[4], const char *disc, GsnHintPart parts[GSN_HINT_PARTS]);
 /* The picture's anti-aliasing, PORT_AA_* (port/antialias.h; pcr_antialias.h), from the next picture */
 void pcr_set_antialias(int method);
 /* The temporal anti-aliasing's history dropped at the next picture (any thread): a teleport, a state or quick load */

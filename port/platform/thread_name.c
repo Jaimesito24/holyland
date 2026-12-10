@@ -73,6 +73,10 @@ static void get_name(char *name, size_t size) {
     if (pthread_getname_np(pthread_self(), name, size) != 0) {
         name[0] = '\0';
     }
+#elif defined(__APPLE__)
+    if (pthread_getname_np(pthread_self(), name, size) != 0) {
+        name[0] = '\0';
+    }
 #else
     (void)size;
 #endif

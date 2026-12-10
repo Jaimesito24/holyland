@@ -38,6 +38,32 @@ typedef struct {
     int seamless_scroll;   /* the scrolling textures without a seam (port_options.seamless_scroll; on) */
     int flicker_filter;    /* the game's flicker filter, as on the PS2 (port_options.flicker_filter; off) */
     int interlaced_menus;  /* the menus a field at a time, for a CRT (port_options.interlaced_menus; off) */
+    int screen_shader;     /* the picture drawn like a CRT shows it: PORT_SCREEN_, port/screen_shader.h (off) */
+    int crt_mask;          /* Hyllian's CRT's phosphors: PORT_CRT_MASK_ (aperture) */
+    int crt_curvature;     /* Hyllian's CRT on a curved tube (off) */
+    int crt_scanlines;     /* Hyllian's CRT's scanline strength, percent (72, Hyllian's) */
+    int crt_brightness;    /* Hyllian's CRT's brightness boost, percent, 100 to 200 (100) */
+    /* Retro (PORT_SCREEN_RETRO): the retro look's parts, each a setting of the player menu's */
+    int retro_pixels;         /* game pixels a block is wide and tall, 1 to 8 (1) */
+    int retro_bits;           /* bits a colour channel: 1 is two levels, 8 the picture's own (5) */
+    int retro_dither;         /* PORT_RETRO_DITHER_ (bayer 4x4) */
+    int retro_dither_amount;  /* how much of the dither pattern, percent, 0 to 100 (100) */
+    int retro_gray;           /* black and white (off) */
+    int retro_tint;           /* PORT_RETRO_TINT_ (none) */
+    int retro_gamma;          /* gamma as a percent of the picture's, 50 to 200 (100) */
+    int retro_contrast;       /* contrast, percent, 50 to 200 (100) */
+    int retro_saturation;     /* colour, percent, 0 to 200 (100) */
+    int retro_scanlines;      /* the dark gaps between the game's lines, percent (0) */
+    int retro_curvature;      /* a rounded screen with dark corners (off) */
+    int retro_vignette;       /* dark corners, percent (0) */
+    int retro_brightness;     /* light added back for what the mask and scanlines take away, percent, 100 to 200 (100) */
+    /* The tape's faults (a VHS cassette's), all off unless a preset turns them on */
+    int retro_vhs_chroma;     /* game pixels the colour comes apart at the picture's edges (0, off) */
+    int retro_vhs_wobble;     /* the slow wave that sways the picture sideways, percent (0) */
+    int retro_vhs_noise;      /* the tape's bright dashes, percent (0) */
+    int retro_vhs_cut;        /* the tracking band's strength, percent (0) */
+    int retro_vhs_slip;       /* how far the picture jumps now and then, percent of 10% of its height (0) */
+    int retro_vhs_bars;       /* the head switch strip's height, percent (0) */
     int widescreen;        /* the opt-in wide picture: PORT_SHAPE_ (port_options.widescreen; "off", "16:9", ...) */
     int widescreen_hud;    /* with it, the HUD's area: PORT_HUD_ (port_options.widescreen_hud; "corner", "16:9", ...) */
     int fov;               /* the 3D view's horizontal field, degrees at 4:3 (port_options.fov; 64, the game's) */
@@ -60,6 +86,7 @@ typedef struct {
                               (port_options.native_draw = PORT_ND_ACCEPTED; docs/port/NATIVE_DRAW.md) */
     int native_sky;        /* the native sky: PORT_SKY_PS2 or PORT_SKY_MODERN (port_options.native_sky) */
     int reflection_clip;   /* the water's reflection cut at the water: 1 on, 0 the PS2's (port_options.reflection_clip) */
+    int arachnophobia;     /* the spiders drawn as a picture of a puppy, and silent (port_options.arachnophobia; off) */
     int presenter;         /* how the picture reaches the window, from the next start: PORT_PRESENTER_ */
     int scene_depth;       /* the scene renderer's depth, from the next start: PORT_SCENE_DEPTH_ */
     /* Audio */
@@ -89,6 +116,7 @@ typedef struct {
                               PORT_ATTACK_TRACKING_AUTO (port_attack_tracking_scale; 100, the PS2's, by default) */
     int sidestep_room;     /* the percent of the PS2's room to sidestep an enemy's attack that its wind-up's turning
                               leaves (game/attack_tracking.h; 100, the PS2's, by default) */
+    int smith_jobs;        /* the smith's Receive lists every item he holds, with the time left (port_smith_jobs; off by default) */
     int instant_smith;     /* the smith restores and upgrades at once, for gold in place of the wait (port_instant_smith; off by default) */
     /* The overlay */
     int pause_when_open;
@@ -98,6 +126,8 @@ typedef struct {
     int quick_slot;        /* the slot of the quick save and quick load keys (port/include/port/quicksave.h) */
     int cheats_shown;      /* the player menu shows its Cheats tab; clicking the Holyland logo five times shows or
                               hides it (port/ui/player_ui.cpp; off by default) */
+    char language[4];      /* which of the disc's languages to play, from the next start: "fr" ("": the system's, else
+                              English; port_options.language, port/include/port/disc_release.h) */
     int setup_version;     /* the first-start setup's version the player last went through (port/ui/setup_model.hpp's
                               SETUP_VERSION); below it, the setup shows at the next start. 0 (absent): never seen */
 } PortSettings;

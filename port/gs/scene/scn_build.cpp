@@ -36,9 +36,11 @@
 #include "scn_vram_diag.h"
 
 extern "C" {
+double port_wall_seconds(void); // (port/include/port/platform.h: log_scene's times)
 #include "gsn.h"
 #include "gsn_vram.h"
 #include "port/render.h"
+#include "port/signs.h"
 }
 
 using namespace Vulkan;
@@ -141,6 +143,7 @@ struct SampledTexture {
     uint32_t image_levels = 1; // the image's: the game's and below them those made on the PC (gpu_levels_for)
     uint32_t finer = 1; // (the image this many times the texture's texels across and down: finer_pictures.h)
     uint64_t finer_asked = 0; // (what was asked to be finer, where it may be a finer picture: FinerAsked::hash)
+    uint64_t sign = 0;        // (made with a mod's finer sign picture: its fingerprint; port/include/port/signs.h)
     uint64_t used = 0;
     uint64_t image_bytes = 0;
     uint8_t alpha_lo = 0, alpha_hi = 255;
@@ -247,6 +250,11 @@ public:
     void set_scale(uint32_t x, uint32_t y) override {
         pending_scale_ = {std::clamp(x, 1u, 8u), std::clamp(y, 1u, 8u)};
     }
+    bool scale_now() override {
+        flush_batch();
+        apply_scale();
+        return true;
+    }
     void set_sampling(int lod, uint32_t aniso) override {
         lod_mode_ = lod;
         aniso_ = std::clamp(aniso, 1u, 16u);
@@ -257,6 +265,7 @@ public:
     void set_font(int font) override {
         finer_asked_.sharp_font = font == GSN_FONT_SHARP;
     }
+    static_assert(GSN_PAD_NONE - GSN_PAD_SOUTH == int(PadButton::unbound));
     void set_glyphs(const GsnGlyphs &glyphs) override {
         ButtonLooks looks;
         if (glyphs.style >= GSN_GLYPHS_ORIGINAL && glyphs.style <= GSN_GLYPHS_KEYBOARD) {
@@ -265,8 +274,14 @@ public:
         for (size_t i = 0; i < looks.keys.size(); i++) {
             const char *key = glyphs.keys[i];
             looks.keys[i].assign(key, strnlen(key, GSN_GLYPH_KEY_CHARS));
+            if (glyphs.pads[i] > GSN_PAD_OWN && glyphs.pads[i] <= GSN_PAD_NONE) {
+                looks.pads[i] = PadButton(glyphs.pads[i] - GSN_PAD_SOUTH);
+            }
         }
         finer_asked_.buttons = std::move(looks);
+    }
+    void set_disc(std::string_view disc) override {
+        finer_asked_.disc.assign(disc);
     }
 
     // ---- The front end's events ----
@@ -297,6 +312,7 @@ public:
         const bool sphere_pass = n280 && ((nb.instance >> 29) & 1);
         flush_batch();
         const bool sphere_of_first = sphere_pass && first_is_drawn(nb); // (after the GIF's batch before it is drawn)
+        const Fuse pair = fuse_; // (the first pass before, for its sphere pass)
         fuse_.valid = false;
         counts_.native_batches++;
         Batch b;
@@ -323,12 +339,15 @@ public:
                 last_native_ = {true, b.state, store_events_, b.texture, texture_pages(b.state)};
             }
         }
-        if (sphere_of_first && fuse_280(b)) {
+        if (sphere_of_first && fuse_on_ && fuse_280(b)) {
             return;
         }
         size_t draws = scene_.draws.size(), materials = scene_.materials.size();
         build_draw(b);
-        if (fuse_on_ && n280 && !sphere_pass && drawer_.records_on()) {
+        if (sphere_of_first && group_on_ && !fuse_on_) {
+            mark_pair(pair, b);
+        }
+        if ((fuse_on_ || group_on_) && n280 && !sphere_pass && drawer_.records_on()) {
             // (a first pass drawn as a draw of its own in the open pass: its sphere pass, next, may be drawn in it)
             counts_.fuse_firsts++;
             if (pass_.open && scene_.draws.size() == draws + 1) {
@@ -415,6 +434,43 @@ public:
         return nullptr;
     }
 
+private:
+    struct Fuse;
+
+public:
+
+    // The first pass's draw and the sphere pass's just made (sb) marked to be drawn apart (scn_group.h), where their
+    // order makes no difference: all that fusing asks, and both tested GEQUAL with the first writing Z, neither a decal
+    void mark_pair(const Fuse &first, const Batch &sb) {
+        if (scene_.draws.size() != first.draw + 2 || scene_.steps.size() != first.steps) {
+            return;
+        }
+        Draw &skin = scene_.draws[first.draw];
+        Draw &shine = scene_.draws.back();
+        const Material &sm = scene_.materials[skin.material];
+        const bool geequal = bits(first.state.test, 16, 3) == 5 && bits(sb.state.test, 16, 3) == 5; // (ZTE, ZTST 2)
+        const bool writes_z = bits(first.state.zbuf, 32, 1) == 0;
+        // (exact Z calls the blended shine a decal: that is only its test's top fine part, kept)
+        const bool decal = (sm.push.flags & F_DECAL) != 0;
+        if (!geequal || !writes_z || decal || not_fusable(first.state, first.alpha_one, sb, sm)) {
+            return;
+        }
+        if (exact_z_) {
+            // The shine is its skin's own triangles: where it passes, the depth it would settle to is there already.
+            // So it writes none and needs no settling (a material of its own: others may share this one)
+            Material quiet = scene_.materials[shine.material];
+            quiet.settle = false;
+            for (Material::AlphaPass &pass : quiet.passes) {
+                pass.zwrite = false;
+            }
+            shine.material = uint32_t(scene_.materials.size());
+            scene_.materials.push_back(quiet);
+        }
+        skin.skin_pass = SkinPass::skin;
+        shine.skin_pass = SkinPass::shine;
+        counts_.grouped++;
+    }
+
     // The sphere pass sb drawn in its first pass's draw (fuse_), if it can be (not_fusable); false: drawn apart
     bool fuse_280(const Batch &sb) {
         Draw &d = scene_.draws[fuse_.draw];
@@ -494,6 +550,14 @@ public:
         store_events_++;
         TransferRegs regs = {t.bitbltbuf, t.trxpos, t.trxreg};
         store_.upload(regs, bytes);
+        write_upload_into_targets(t, bytes);
+    }
+
+    void upload_known(const TransferRegisters &t, std::span<const uint8_t> bytes, uint32_t block) override {
+        flush_batch();
+        store_events_++;
+        TransferRegs regs = {t.bitbltbuf, t.trxpos, t.trxreg};
+        store_.upload_known(regs, bytes, block);
         write_upload_into_targets(t, bytes);
     }
 
@@ -1929,6 +1993,9 @@ public:
         if (sphere_census_) {
             print_census();
         }
+        if (group_on_ && !fuse_on_) {
+            fprintf(stderr, "[stats] scene renderer 0x280 grouped: %llu pairs\n", (unsigned long long)counts_.grouped);
+        }
         if (fuse_on_) {
             std::string why;
             for (const auto &[k, n] : fuse_refused_) {
@@ -2067,9 +2134,10 @@ public:
                 (unsigned long long)counts_.fills_kept, (unsigned long long)counts_.fills_composed);
         TextureStoreCounts t = store_.counts();
         fprintf(stderr,
-                "[stats] scene renderer texture store: %llu uploads (%llu bytes), %llu resolves (%llu kept answers), %llu "
-                "decodes, %llu CLUT loads\n",
-                (unsigned long long)t.uploads, (unsigned long long)t.upload_bytes, (unsigned long long)t.resolves,
+                "[stats] scene renderer texture store: %llu uploads (%llu bytes; %llu known, %llu of them made again), "
+                "%llu resolves (%llu kept answers), %llu decodes, %llu CLUT loads\n",
+                (unsigned long long)t.uploads, (unsigned long long)t.upload_bytes, (unsigned long long)t.uploads_known,
+                (unsigned long long)t.uploads_known_again, (unsigned long long)t.resolves,
                 (unsigned long long)t.resolves_kept, (unsigned long long)t.decodes, (unsigned long long)t.clut_loads);
     }
 
@@ -2096,6 +2164,9 @@ private:
             return;
         }
         scene_.vblank = vblank_;
+        for (const Pass &p : scene_.passes) {
+            group_skin_passes(std::span<Draw>(scene_.draws).subspan(p.first_draw, p.draw_count));
+        }
         if (dump_at_ != 0 && vblank_ >= dump_at_ && dumped_ < 3) {
             dump_scene();
             dumped_++;
@@ -2131,6 +2202,7 @@ private:
             device_.flush_frame();
         }
         counts_.scenes++;
+        log_scene();
         if (keeping_stretches() || hold) {
             // (the stretch: the scenes closed since the last vblank, a frame's when frame_interp.c takes it)
             auto closed = std::make_shared<Scene>(std::move(scene_));
@@ -2147,6 +2219,37 @@ private:
             scene_.clear();
         }
         clut_at_ = no_clut;
+    }
+
+    // (developers', KF4_SCN_SCENE_LOG=FILE) A line a scene closed: its wall time (port_wall_seconds, as the budget's log,
+    // KF4_SCN_BUDGET_LOG, times its GPU work), its vblank, passes, draws and ops, and what the scene did since the last:
+    // primitives, draw calls, placed vertices, textures decoded, uploads into targets, the texture store's uploads (and
+    // bytes), decodes and CLUT loads. To find what a scene that costs the GPU more than its neighbours has more of.
+    void log_scene() {
+        static FILE *log = [] {
+            const char *path = getenv("KF4_SCN_SCENE_LOG");
+            FILE *f = path && *path ? fopen(path, "w") : nullptr;
+            if (f) {
+                fprintf(f, "# wall vblank passes draws ops primitives draw_calls placed_vertices textures_decoded "
+                           "uploads_into_targets store_uploads store_upload_bytes store_decodes clut_loads\n");
+            }
+            return f;
+        }();
+        if (!log) {
+            return;
+        }
+        const Drawer::Counts &d = drawer_.counts();
+        const TextureStoreCounts t = store_.counts();
+        const uint64_t now[9] = {counts_.primitives, d.draw_calls, d.placed_vertices, counts_.textures_uploaded,
+                                 counts_.uploads_into_targets, t.uploads, t.upload_bytes, t.decodes, t.clut_loads};
+        static uint64_t last[9] = {};
+        fprintf(log, "%.6f %llu %zu %zu %zu", port_wall_seconds(), (unsigned long long)vblank_, scene_.passes.size(),
+                scene_.draws.size(), scene_.ops.size());
+        for (int i = 0; i < 9; i++) {
+            fprintf(log, " %llu", (unsigned long long)(now[i] - last[i]));
+            last[i] = now[i];
+        }
+        fputc('\n', log);
     }
 
     // (developers', KF4_SCN_DUMP_AT=VBLANK) The scene closed at or after VBLANK, and the two after it, step by step on
@@ -2816,8 +2919,8 @@ private:
     // `inside` (its own rectangle, which nothing changes while it is kept: what is drawn there draws it first), and no
     // texel past what the texture's copy would hold or wrapped. Each sprite's pixels as Vulkan covers them (their
     // middles, the corners half a GS pixel moved: gs_to_clip), each read nearest at UV there (linear across the
-    // sprite: the GPU's interpolation off by a little, then rounded to 1/256 as pcr_prim.h's texture_uv does), at the
-    // surface's scale.
+    // sprite: the GPU's interpolation off by a little, then rounded to 1/256 of the surface's pixel as pcr_prim.h's
+    // read_surface does), at the surface's scale.
     bool reads_inside(const Batch &b, const Placed &placed, const VkRect2D &inside) const {
         const DrawState &s = b.state;
         if (bits(s.clamp, 0, 2) >= 2 || bits(s.clamp, 2, 2) >= 2 || b.vertices.size() % 6 != 0 ||
@@ -2835,7 +2938,6 @@ private:
                                   int64_t((bits(s.scissor, 32, 11) + placed.y) * scale_[1])};
         const int64_t sc_hi[2] = {int64_t((bits(s.scissor, 16, 11) + 1 + placed.x) * scale_[0]) - 1,
                                   int64_t((bits(s.scissor, 48, 11) + 1 + placed.y) * scale_[1]) - 1};
-        const double slack = 1.0 / 1024.0;
         for (size_t i = 0; i < b.vertices.size(); i += 6) {
             const Vertex &a = b.vertices[i], &c = b.vertices[i + 4]; // (add_primitive's sprite: va, c, d, c, vb, d)
             if (a.q != 1.0f || c.q != 1.0f) {
@@ -2857,10 +2959,12 @@ private:
                     double x = double(px) / scale[k] - place[k];
                     return t0[k] + (x - p0[k]) * (t1[k] - t0[k]) / (p1[k] - p0[k]);
                 };
-                // (the GPU's interpolation a little either side, then rounded to 1/256 as the shader does)
+                // (the GPU's interpolation a little either side, a quarter of the rounding's step, then rounded to
+                // 1/256 of the surface's pixel as the shader does)
                 double ua = at(first[k]), ub = at(last[k]);
-                read_lo[k] = std::round((std::min(ua, ub) - slack) * 256.0) / 256.0;
-                read_hi[k] = std::round((std::max(ua, ub) + slack) * 256.0) / 256.0;
+                const double steps = 256.0 * scale[k], slack = 0.25 / steps;
+                read_lo[k] = std::round((std::min(ua, ub) - slack) * steps) / steps;
+                read_hi[k] = std::round((std::max(ua, ub) + slack) * steps) / steps;
             }
             if (empty) {
                 continue;
@@ -2869,8 +2973,10 @@ private:
                 if (read_lo[k] < 0.0 || read_hi[k] >= size[k]) {
                     return false;
                 }
-                int64_t h0 = int64_t(std::floor(read_lo[k] * scale[k])) + int64_t(place[k] * scale[k]);
-                int64_t h1 = int64_t(std::floor(read_hi[k] * scale[k])) + int64_t(place[k] * scale[k]);
+                int64_t h0 = int64_t(std::floor(std::round(read_lo[k] * scale[k] * 256.0) / 256.0)) +
+                             int64_t(place[k] * scale[k]);
+                int64_t h1 = int64_t(std::floor(std::round(read_hi[k] * scale[k] * 256.0) / 256.0)) +
+                             int64_t(place[k] * scale[k]);
                 if (h0 < lo_px[k] || h1 >= hi_px[k]) {
                     return false;
                 }
@@ -3404,7 +3510,7 @@ private:
                 if (s->height < needed) {
                     Target *grown = s.get();
                     uint32_t old_end = grown->end_page();
-                    grow(*grown, needed);
+                    grow(*grown, height_taking_in(*grown, needed));
                     take_in_below(*grown, old_end);
                     grown->psm = psm;
                     return {grown, 0, y};
@@ -3519,6 +3625,32 @@ private:
         s.image = bigger;
         s.cleared = false;
         s.height = height;
+    }
+
+    // The height s grows to, needed rows at least: over the whole of each colour target of its width and format that
+    // begins in the pages it grows over, which take_in_below copies in and lets go. Grown to needed only, it kept the
+    // first rows of such a target and lost the rest: the pause menu's first draw (its second field buffer, page 70)
+    // grew the frame's target (base 0) from 448 rows to 480, over the start of the other frame buffer's target (page
+    // 140), and the vblank's picture of page 140 showed the HUD's top 32 rows over black (a player's flash recording,
+    // 2026-12-04). (As colour_target makes a target over those it overlaps.)
+    uint32_t height_taking_in(const Target &s, uint32_t needed) const {
+        const uint32_t w = std::max(1u, s.fbw), rows = page_rows(s.psm);
+        for (bool more = true; more;) {
+            more = false;
+            const uint32_t end = s.base_page + w * ((needed + rows - 1) / rows);
+            for (const auto &o : colour_) {
+                if (o.get() == &s || o->base_page < s.end_page() || o->base_page >= end || o->fbw != s.fbw ||
+                    o->psm != s.psm || (o->base_page - s.base_page) % w != 0) {
+                    continue;
+                }
+                const uint32_t reach = rounded_height((o->base_page - s.base_page) / w * rows + o->height, s.psm);
+                if (reach > needed) {
+                    needed = reach;
+                    more = true;
+                }
+            }
+        }
+        return needed;
     }
 
     // (pcr_canvas.cpp's take_in_below)
@@ -3781,6 +3913,11 @@ private:
         if (pending_scale_ == scale_) {
             return;
         }
+        // The layers kept (the brightness: drawn over each picture) drawn into their targets first, at the scale they
+        // were made at: the blits below would draw them only once the scale is the new one.
+        for (auto &t : colour_) {
+            draw_layers(t->image, whole_of(*t->image));
+        }
         draw_all_held(); // (into the images of the scale they were drawn at, blitted below)
         scale_ = pending_scale_;
         last_scanout_ = {};
@@ -3978,6 +4115,27 @@ private:
         return across && down;
     }
 
+    // A sign picture's finer one from a mod (port/include/port/signs.h): a 512 x 256 palette texture of one level, known
+    // by its indices' fingerprint (worked out once a texture key); 0 with none
+    uint64_t sign_fingerprint(const TextureKey &key, const DecodedTexture &d, const uint32_t **rgba, uint32_t *scale) {
+        if (d.kind != TexelKind::Index8 || d.width_px != 512 || d.height_px != 256 || d.levels != 1 ||
+            d.indices.size() < size_t(512) * 256) {
+            return 0;
+        }
+        auto found = sign_fingerprints_.find(key.hash());
+        uint64_t f;
+        if (found != sign_fingerprints_.end()) {
+            f = found->second;
+        } else {
+            if (sign_fingerprints_.size() > 256) {
+                sign_fingerprints_.clear();
+            }
+            f = port_sign_fingerprint(d.indices.data(), size_t(512) * 256);
+            sign_fingerprints_[key.hash()] = f;
+        }
+        return port_sign_finer(f, rgba, scale) ? f : 0;
+    }
+
     // A texture as the GPU's sampler reads it: decoded once, the CLUT's colours and TEXA in it, kept by all it was made
     // from (the design's materials: an image kept by its key)
     SampledTexture *sampled_texture(const TextureAnswer &a, const DrawState &s) {
@@ -3992,12 +4150,17 @@ private:
         // with buttons is made from: a setting changed, it is made again)
         bool finer_asked = may_be_finer(d, finer_asked_);
         uint64_t asked = finer_asked ? finer_asked_.hash() : 0;
-        uint64_t h = a.key.hash() ^ (texa * 0x9E3779B97F4A7C15ull) ^ asked;
+        // (a sign with a finer picture in a mod: that picture in the texture's place, port/include/port/signs.h)
+        const uint32_t *sign_rgba = nullptr;
+        uint32_t sign_scale = 1;
+        uint64_t sign = sign_fingerprint(a.key, d, &sign_rgba, &sign_scale);
+        uint64_t h = a.key.hash() ^ (texa * 0x9E3779B97F4A7C15ull) ^ asked ^ sign;
         for (uint32_t c : clut.rgba) {
             h = (h ^ c) * 0x100000001B3ull;
         }
         auto found = sampled_.find(h);
-        if (found != sampled_.end() && found->second.made_from(a.key, texa, clut.rgba, asked)) {
+        if (found != sampled_.end() && found->second.made_from(a.key, texa, clut.rgba, asked) &&
+            found->second.sign == sign) {
             found->second.used = frame_;
             return &found->second;
         }
@@ -4012,6 +4175,10 @@ private:
                 finer = made.scale;
                 counts_.finer_pictures++;
             }
+        }
+        if (sign != 0 && finer == 1) {
+            colours.assign(sign_rgba, sign_rgba + size_t(512) * sign_scale * 256 * sign_scale);
+            finer = sign_scale;
         }
         // (below the game's levels, the rest down to 1 x 1 made here, for the GPU's own level: gpu_levels_for)
         std::vector<ImageInitialData> data(d.levels);
@@ -4055,6 +4222,7 @@ private:
         t.image_levels = uint32_t(data.size());
         t.finer = finer;
         t.finer_asked = asked;
+        t.sign = sign;
         t.used = frame_;
         t.alpha_lo = 255;
         t.alpha_hi = 0;
@@ -4538,6 +4706,20 @@ private:
             if (!std::isfinite(lo) || !std::isfinite(hi)) {
                 return;
             }
+            // (on an axis that REPEATs, the GS reads the coordinates wrapped: a primitive whose texels lie a whole
+            // number of the texture's sizes off it, as the main menu's ailment icon at V 97-129 of 64 rows, moved by
+            // them onto it, the same texels read. Clamped where it was, its rect was the last row alone, and the
+            // cubic read that row down the whole icon)
+            float periods = std::floor((lo + hi) * 0.5f / size[a]);
+            if (bits(batch_.state.clamp, a * 2, 2) == 0 && periods != 0.0f && std::fabs(periods) < 65536.0f) {
+                float by = periods * size[a];
+                for (size_t k = 0; k < count; k++) {
+                    float &c = a ? v[k].t : v[k].s;
+                    c -= fst ? by : periods * v[k].q;
+                }
+                lo -= by;
+                hi -= by;
+            }
             float first = std::clamp(std::floor(lo + 1.0f / 32.0f), 0.0f, size[a] - 1.0f);
             float last = std::clamp(std::ceil(hi - 1.0f / 32.0f) - 1.0f, first, size[a] - 1.0f);
             rect[a] = uint32_t(first) | uint32_t(last) << 16;
@@ -4658,8 +4840,8 @@ private:
         if (bits(batch_.state.prim, 4, 1)) {
             Vertex pair[2] = {va, vb};
             texel_rect(pair, 2, fst);
-            memcpy(va.rect, pair[0].rect, sizeof(va.rect));
-            memcpy(vb.rect, pair[1].rect, sizeof(vb.rect));
+            va = pair[0]; // (its rect, and its coordinates moved onto the texture where they repeat)
+            vb = pair[1];
         }
         Vertex c = va, d = va;
         c.x = vb.x;
@@ -4718,8 +4900,8 @@ private:
 
     // Whether a blended batch's blend writes its source colour alone at every pixel: ALPHA's (Cs - Cd) * C + Cd with C
     // 0x80 or more there (FIX, or As over its whole alpha_range), so that nothing under it shows. (A native batch's
-    // vertices are the GPU's: their alpha is known only where its program leaves the mesh's and the mesh's is 0x80
-    // throughout, native_alpha_is_one)
+    // vertices are the GPU's: their alpha is known only where native_alpha_is_one, programs 0x000 and 0x280. A creature's
+    // skin is such a blend: called a decal, each was settled on its own and none could be grouped with its shine)
     static bool blend_covers(const Batch &b) {
         const DrawState &s = b.state;
         uint32_t a = bits(s.alpha, 0, 2), bb = bits(s.alpha, 2, 2), c = bits(s.alpha, 4, 2), d = bits(s.alpha, 6, 2);
@@ -4729,7 +4911,8 @@ private:
         if (c == 2) {
             return bits(s.alpha, 32, 8) >= 0x80;
         }
-        bool vertices_known = !b.native || (b.nb.program == NativeProgram::vu1_000 && b.native_alpha_is_one);
+        bool vertices_known = !b.native || (b.native_alpha_is_one && (b.nb.program == NativeProgram::vu1_000 ||
+                                                                      b.nb.program == NativeProgram::vu1_280));
         return c == 0 && vertices_known && alpha_range(b).lo >= 0x80;
     }
 
@@ -5174,6 +5357,10 @@ private:
         // (the depth: exact Z, the fragment stage's, decals tested with the top fine part of their whole Z; else Z / zmax
         // at each pixel, clamped by the depth clamp to the viewport's 0 to 1)
         flags |= exact_z_ ? F_EXACT_Z | (is_decal(b) ? F_DECAL : 0) : F_PIXEL_CLAMP;
+        // (the lava over its shading layers: pcr_common.h's PCR_SURFACE_TIE_MARGIN)
+        if (exact_z_ && b.native && is_decal(b) && b.texture.src == SRC_SURFACE) {
+            flags |= F_SCN_SURFACE_TIE;
+        }
         push.flags = flags;
         gs_fields(s, b.texture, (blend.flags & 0x80000000u) ? 0 : bits(s.alpha, 32, 8), push);
         push.src_scale[0] = int32_t(scale_[0]);
@@ -5632,6 +5819,7 @@ private:
     ByteTracker texture_bytes_;
     uint64_t texture_cap_ = 0;
     bool texture_cap_set_ = false;
+    std::unordered_map<uint64_t, uint64_t> sign_fingerprints_; // (sign_fingerprint's, by the texture's key)
     std::unordered_map<uint32_t, SamplerHandle> samplers_;
     std::unordered_map<uint32_t, SamplerHandle> gpu_levels_samplers_; // (gpu_levels_sampler's)
     Batch batch_;
@@ -5680,7 +5868,7 @@ private:
     };
     std::vector<AlphaWatch> alpha_watches_;
     const bool sampler_on_ = !getenv("KF4_PC_SAMPLER") || strcmp(getenv("KF4_PC_SAMPLER"), "0") != 0;
-    FinerAsked finer_asked_{true, {}}; // (set_font, set_glyphs: what is made finer; finer_pictures.h)
+    FinerAsked finer_asked_{true, {}, {}}; // (set_font, set_glyphs, set_disc: what is made finer; finer_pictures.h)
     const bool unblend_on_ = !(getenv("KF4_PC_UNBLEND") && strcmp(getenv("KF4_PC_UNBLEND"), "0") == 0);
     // (slice 3d's bound, developers' only: the picture lacks the shine) program 0x280's second, sphere-mapped passes
     // left out, so that its time with them gone is the most drawing both passes as one could save
@@ -5689,6 +5877,8 @@ private:
     // (slice 3d) program 0x280's two passes as one draw where they can be (fuse_280): off by default until the owner has
     // judged its pictures (scene-renderer-design.md, decision 2); needs the scene's records
     const bool fuse_on_ = getenv("KF4_SCN_FUSE_280") && strcmp(getenv("KF4_SCN_FUSE_280"), "0") != 0;
+    // Program 0x280's skins drawn together, then its shines (scn_group.h); developers' KF4_SCN_GROUP_280=0: as sent
+    const bool group_on_ = !getenv("KF4_SCN_GROUP_280") || strcmp(getenv("KF4_SCN_GROUP_280"), "0") != 0;
     // the first pass just drawn, whose sphere pass may come next: its state, instance, triangles, the draw it made (and
     // whether that made a material), the scene's steps and the pass then
     struct Fuse {
@@ -5731,6 +5921,7 @@ private:
         uint64_t texture_bytes_peak = 0, textures_let_go_for_size = 0; // (evict_textures)
         uint64_t textures_gpu_levels = 0; // (of textures_sampled: read at the GPU's own level, gpu_levels_for)
         uint64_t shader_blends = 0, read_backs = 0;
+        uint64_t grouped = 0; // (0x280 pairs marked to be drawn apart: scn_group.h)
         uint64_t fuse_firsts = 0, fused = 0, fused_same = 0; // (slice 3d: first passes, pairs drawn as one, of them the
                                                              // pair before's materials again)
         // (slice 2) clears held back, then drawn as load ops, in a pass or alone, or dead; layers kept, drawn into the
