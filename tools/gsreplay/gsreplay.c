@@ -128,6 +128,20 @@ double port_wall_seconds(void) {
     return (double)port_ticks() / 1e9;
 }
 
+#ifdef __APPLE__
+/* The PC renderer's waits sleep with this on macOS (pcr.cpp wait_until); the game's is host_time.c's */
+void port_sleep(double seconds) {
+    struct timespec delay;
+
+    if (seconds <= 0) {
+        return;
+    }
+    delay.tv_sec = (time_t)seconds;
+    delay.tv_nsec = (long)((seconds - (double)delay.tv_sec) * 1e9);
+    nanosleep(&delay, NULL);
+}
+#endif
+
 void port_todo(const char *what, const char *file, int line) {
     fprintf(stderr, "todo: %s (%s:%d)\n", what, file, line);
 }

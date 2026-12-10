@@ -764,6 +764,12 @@ void port_pad_poll(void);
 double port_wall_seconds(void);
 /* Sleeps for about the given seconds. */
 void port_sleep(double seconds);
+#ifdef __APPLE__
+/* macOS: the Mac's thermal pressure, printed as it changes ("[thermal]") and its time at each level in --stats
+   (port/platform/thermal_macos.c) */
+void port_thermal_start(void);
+void port_thermal_stats(void);
+#endif
 /* The host's fastest monotonic counter (for --stats), and its ticks a second. */
 uint64_t port_ticks(void);
 double port_ticks_per_second(void);

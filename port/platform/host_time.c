@@ -3,6 +3,11 @@
 #include <windows.h>
 #else
 #define _POSIX_C_SOURCE 200809L
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE /* (kqueue's timer: port_sleep) */
+#include <errno.h>
+#include <sys/event.h>
+#endif
 #include <time.h>
 #endif
 
@@ -95,10 +100,34 @@ double port_ticks_per_second(void) {
 
 void port_sleep(double seconds) {
     struct timespec delay;
+#ifdef __APPLE__
+    /* macOS puts a nanosleep's wake off to group timers ("timer coalescing"): 25% of the wait late on a default
+       thread (16 ms: 4 ms late), up to 4 times the wait with the process clamped to the efficiency cores. A one-shot
+       kqueue timer marked critical, a thread's own, wakes within a few hundredths of a millisecond either way
+       (measured on an M5, 2026-12-10). nanosleep below if the kqueue cannot be had. */
+    static __thread int queue = -1;
+    struct kevent timer;
 
     if (seconds <= 0) {
         return;
     }
+    if (queue < 0) {
+        queue = kqueue();
+    }
+    if (queue >= 0) {
+        int got;
+
+        EV_SET(&timer, 1, EVFILT_TIMER, EV_ADD | EV_ONESHOT, NOTE_NSECONDS | NOTE_CRITICAL, (int64_t)(seconds * 1e9), 0);
+        got = kevent(queue, &timer, 1, &timer, 1, NULL);
+        if ((got > 0 && !(timer.flags & EV_ERROR)) || (got < 0 && errno == EINTR)) {
+            return; /* (a signal ends it early, as it ends a nanosleep; a timer refused sleeps below) */
+        }
+    }
+#else
+    if (seconds <= 0) {
+        return;
+    }
+#endif
     delay.tv_sec = (time_t)seconds;
     delay.tv_nsec = (long)((seconds - (double)delay.tv_sec) * 1e9);
     nanosleep(&delay, NULL);

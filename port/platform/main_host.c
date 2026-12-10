@@ -1179,6 +1179,9 @@ static void print_stats(void) {
             (double)port_stats.vsync_ticks / per_second);
     fprintf(stderr, "[stats] VU1 cycles %llu, PATH1 hash %016llx\n",
             (unsigned long long)port_stats.vu1_cycles, (unsigned long long)port_stats.path1_hash);
+#ifdef __APPLE__
+    port_thermal_stats();
+#endif
     port_host_float_end(mode);
 }
 
@@ -1290,6 +1293,9 @@ int main(int argc, char **argv) {
     port_play_thread(); /* (the game's thread) */
     log_clock_cost();
     port_gs_find_vulkan_layers(); /* (before any thread: it sets the Vulkan loader's variables) */
+#ifdef __APPLE__
+    port_thermal_start(); /* (a hot Mac slows down: "[thermal]" when its pressure changes; after the variables) */
+#endif
     if (port_options.stats) {
         atexit(print_stats); /* (a run's own end prints them before exit: port_print_stats) */
     }

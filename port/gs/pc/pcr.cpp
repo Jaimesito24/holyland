@@ -3958,7 +3958,11 @@ private:
             // more on Windows)
             const double left = until - port_wall_seconds();
             if (left > SLEEP_EARLY_S) {
+#ifdef __APPLE__
+                port_sleep(left - SLEEP_EARLY_S); // (a timer macOS does not put off: host_time.c)
+#else
                 std::this_thread::sleep_for(std::chrono::duration<double>(left - SLEEP_EARLY_S));
+#endif
             }
             while (port_wall_seconds() < until) {
                 std::this_thread::yield();

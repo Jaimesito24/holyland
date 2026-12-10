@@ -545,6 +545,9 @@ struct CacheEntry {
     uint32_t touched;  // rd_mesh_touch since
     uint32_t frame;    // last asked for
     uint32_t format;   // the RdVertexFormat it was asked for (a block asked for as another is parsed again)
+#ifdef __APPLE__
+    uint32_t hashed;   // gen is the hash of mesh's copy of the block (RD_GEN_HASH): rd_mesh_from_block's shortcut
+#endif
     std::shared_ptr<const RdMeshData> mesh; // (null: refused)
 };
 std::unordered_map<uint32_t, CacheEntry> cache;
@@ -621,8 +624,21 @@ extern "C" RdMesh rd_mesh_from_block(const void *block, uint32_t qwords, uint32_
     uint32_t want = gen;
     if (gen == RD_GEN_HASH) {
         auto t0 = dump.file() ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
-        uint64_t h = hash_bytes(bytes, size_t(qwords) * 16);
-        want = uint32_t(h ^ (h >> 32)) | 1u;
+#ifdef __APPLE__
+        // (macOS) bytes the same as the cached mesh's copy have that copy's hash: taken, not worked out again (a
+        // compare reads several times faster than the hash's chain of multiplies; the hash and so every decision
+        // below are the same)
+        auto same = cache.find(key);
+        if (same != cache.end() && same->second.hashed && same->second.mesh &&
+            same->second.mesh->block.size() == size_t(qwords) * 16 &&
+            memcmp(same->second.mesh->block.data(), bytes, size_t(qwords) * 16) == 0) {
+            want = same->second.gen;
+        } else
+#endif
+        {
+            uint64_t h = hash_bytes(bytes, size_t(qwords) * 16);
+            want = uint32_t(h ^ (h >> 32)) | 1u;
+        }
         rd_stats.hash_bytes += uint64_t(qwords) * 16;
         if (dump.f) { // (KF4_ND_DUMP)
             dump.hash_ns += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
@@ -665,6 +681,9 @@ extern "C" RdMesh rd_mesh_from_block(const void *block, uint32_t qwords, uint32_
         by_id.erase(e.mesh->id);
     }
     e.gen = want;
+#ifdef __APPLE__
+    e.hashed = gen == RD_GEN_HASH;
+#endif
     e.touched = 0;
     e.frame = frame_count;
     e.format = uint32_t(fmt);

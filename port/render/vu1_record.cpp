@@ -14,6 +14,8 @@ extern "C" {
 #if defined(__x86_64__) || defined(__i386__)
 #include <xmmintrin.h>
 #define VU1_RECORD_FAST 1
+#elif defined(__aarch64__) && defined(__APPLE__)
+#define VU1_RECORD_FAST 1 // (FPCR and FPSR in MXCSR's place: FastMode)
 #else
 #define VU1_RECORD_FAST 0
 #endif
@@ -77,7 +79,41 @@ bool any_huge(const float *f, int n) {
     return any;
 }
 
-#if VU1_RECORD_FAST
+#if VU1_RECORD_FAST && defined(__aarch64__)
+// arm64 (macOS): FPCR for the fast way, toward zero and FZ (port/platform.h's PORT_FPCR_EE: FZ flushes denormal
+// operands and results both, as DAZ and FTZ do together; toward zero, a result tiny before rounding is tiny after it,
+// so FZ's test agrees with SSE's), and FPSR's flags cleared at the start and read after: invalid, divide by zero,
+// overflow, underflow (IOC DZC OFC UFC, MXCSR's 0x1D). Both put back at the end. (asm volatile with "memory", as
+// port/fpu.h's: with this file's -ffp-exception-behavior=strict no float operation crosses them)
+class FastMode {
+public:
+    static constexpr uint64_t CR = 0x01C00000u;
+    static constexpr uint64_t TROUBLE = 0x0Fu;
+
+    FastMode() {
+        __asm__ volatile("mrs %0, fpcr" : "=r"(saved_cr_)::"memory");
+        __asm__ volatile("mrs %0, fpsr" : "=r"(saved_sr_)::"memory");
+        __asm__ volatile("msr fpsr, %0" ::"r"(uint64_t(0)) : "memory");
+        __asm__ volatile("msr fpcr, %0" ::"r"(CR) : "memory");
+    }
+    ~FastMode() {
+        __asm__ volatile("msr fpcr, %0" ::"r"(saved_cr_) : "memory");
+        __asm__ volatile("msr fpsr, %0" ::"r"(saved_sr_) : "memory");
+    }
+    FastMode(const FastMode &) = delete;
+    FastMode &operator=(const FastMode &) = delete;
+
+    // whether every operation since the start gave VU1's result (its operands checked)
+    bool clean() const {
+        uint64_t sr;
+        __asm__ volatile("mrs %0, fpsr" : "=r"(sr)::"memory");
+        return (sr & TROUBLE) == 0;
+    }
+
+private:
+    uint64_t saved_cr_, saved_sr_;
+};
+#elif VU1_RECORD_FAST
 // MXCSR for the fast way, set at the start (flags clear) and put back at the end: every exception masked, toward
 // zero, FTZ, DAZ (port/platform.h's PORT_MXCSR_EE)
 class FastMode {
