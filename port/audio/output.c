@@ -164,6 +164,7 @@ static void device_callback(void *user, SDL_AudioStream *stream, int wanted, int
             count = (int)((tick_due_x64 - now_x64 + 63u) / 64u);
         }
         spu2_render(chunk, count);
+        port_voice_mix(chunk, count);
         port_debug_audio_frames(chunk, count); /* F12's last 20 seconds (port/debug/debug.c) */
         apply_volume(chunk, count);
         SDL_PutAudioStreamData(stream, chunk, count * 4);
@@ -351,6 +352,7 @@ void port_audio_sync(uint64_t now) {
         int count = left < CHUNK_FRAMES ? (int)left : CHUNK_FRAMES;
 
         spu2_render(chunk, count);
+        port_voice_mix(chunk, count);
         port_debug_audio_frames(chunk, count);
         output(chunk, count);
     }

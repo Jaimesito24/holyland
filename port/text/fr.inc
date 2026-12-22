@@ -348,6 +348,8 @@
 {"Audio", "Audio"},
 {"Volume", "Volume"},
 {"Mute", "Muet"},
+{"Voice Volume", "Volume des voix"},
+{"How loud characters with a recorded voice speak.", "Le volume des personnages qui ont une voix enregistrée."},
 {"Quick Save", "Sauvegarde rapide"},
 {"Quick Save Slot", "Emplacement de sauvegarde rapide"},
 {"The slot F2 and F4 use (unless changed). Quick saves are the game's own save, taken where you stand, and load in any version. The save points' saves are separate.", "L'emplacement que F2 et F4 utilisent (sauf changement). Les sauvegardes rapides sont la sauvegarde même du jeu, faite là où vous êtes, et se chargent dans toute version. Les sauvegardes des points de sauvegarde sont à part."},

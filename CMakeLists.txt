@@ -266,6 +266,7 @@ add_library(kf4_port STATIC
     port/audio/sd.c
     port/audio/libsd_irx.c
     port/audio/output.c
+    port/audio/voices.c
     port/audio/fsiopsnd.c
     port/audio/modmidi.c
     port/audio/modhsyn.c

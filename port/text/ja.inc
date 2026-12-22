@@ -348,6 +348,8 @@
 {"Audio", "サウンド"},
 {"Volume", "音量"},
 {"Mute", "ミュート"},
+{"Voice Volume", "ボイス音量"},
+{"How loud characters with a recorded voice speak.", "音声が収録されているキャラクターの声の大きさ。"},
 {"Quick Save", "クイックセーブ"},
 {"Quick Save Slot", "クイックセーブのスロット"},
 {"The slot F2 and F4 use (unless changed). Quick saves are the game's own save, taken where you stand, and load in any version. The save points' saves are separate.", "F2とF4（変えなければ）で使うスロットです。クイックセーブはゲーム本来のセーブで、今いる場所で行い、どのバージョンでもロードできます。セーブポイントのセーブとは別です。"},

@@ -1727,6 +1727,14 @@ void set_mute(int on) {
     port_settings_apply_audio();
     changed();
 }
+int get_voice_volume() {
+    return port_settings.voice_volume;
+}
+void set_voice_volume(int volume) {
+    port_settings.voice_volume = volume;
+    port_settings_apply_audio();
+    changed();
+}
 int get_pause() {
     return port_settings.pause_when_open != 0;
 }
@@ -2039,6 +2047,8 @@ const SettingRow general_rows[] = {
     {"Audio", "", RowKind::heading},
     {"Volume", "", RowKind::number, {}, {0, 100, 5}, get_volume, set_volume, nullptr, describe_percent},
     {"Mute", "", RowKind::toggle, on_off, {}, get_mute, set_mute},
+    {"Voice Volume", "How loud characters with a recorded voice speak.", RowKind::number, {}, {0, 100, 5},
+     get_voice_volume, set_voice_volume, nullptr, describe_percent},
     {"Quick Save", "", RowKind::heading},
     {"Quick Save Slot",
      "The slot F2 and F4 use (unless changed). Quick saves are the game's own save, taken where you stand, and load in "

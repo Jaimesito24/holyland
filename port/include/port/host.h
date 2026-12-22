@@ -211,6 +211,10 @@ int port_detailed_notices(void);
    with a faint band behind them in place of the darkening of the whole picture (settings.json's mods.dialogue_bottom,
    the player menu's Interface tab; off by default). Read by the patched ui/message.c and core/game_loop.c. */
 int port_dialogue_bottom(void);
+/* The conversations' voices (port/audio/voices.c): the message box opened on a message, went to its next page, closed */
+void port_voice_open(int message_id);
+void port_voice_next_page(void);
+void port_voice_close(void);
 /* port_player_body(): 1 while legs and feet are drawn under the player, seen when looking down (settings.json's
    mods.player_body, the player menu's Gameplay tab; off by default). Read by game/player_body.c. */
 int port_player_body(void);

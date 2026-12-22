@@ -348,6 +348,8 @@
 {"Audio", "Audio"},
 {"Volume", "Volumen"},
 {"Mute", "Silenciar"},
+{"Voice Volume", "Volumen de voces"},
+{"How loud characters with a recorded voice speak.", "El volumen de los personajes con voz grabada."},
 {"Quick Save", "Grabado rápido"},
 {"Quick Save Slot", "Slot de grabado rápido"},
 {"The slot F2 and F4 use (unless changed). Quick saves are the game's own save, taken where you stand, and load in any version. The save points' saves are separate.", "El slot que usan F2 y F4 (si no se cambian). Los grabados rápidos son la partida del propio juego, tomada donde estás, y se cargan en cualquier versión. Las partidas de los puntos de grabado son aparte."},

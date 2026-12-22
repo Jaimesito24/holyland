@@ -92,6 +92,7 @@ typedef struct {
     /* Audio */
     int volume;            /* 0 to 100 */
     int mute;
+    int voice_volume;      /* the conversations' voices, 0 to 100 (port/audio/voices.c) */
     /* Mods */
     float game_speed;      /* the whole game's clock, this many times the host's: PORT_GAME_SPEED_LOW to
                               PORT_GAME_SPEED_HIGH, in quarters (port_options.game_speed;

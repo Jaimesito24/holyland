@@ -35,6 +35,10 @@ int port_audio_device_clock(void);
 /* The player's volume, 0 to 1 (the settings overlay): scales what the sound device plays, not the
    sound the game makes, nor --audio-dump */
 void port_audio_set_volume(float gain);
+/* The conversations' voices (port/audio/voices.c), mixed into frames about to go out (under the lock when the audio
+   thread asks), and the player's volume for them, 0 to 1 */
+void port_voice_mix(int16_t *frames, int count);
+void port_voice_set_volume(float gain);
 /* The lock over the SPU2, libsd and the driver, taken by the game's calls and by the audio thread */
 void port_audio_lock(void);
 void port_audio_unlock(void);

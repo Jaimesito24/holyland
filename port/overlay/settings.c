@@ -20,7 +20,7 @@
                     "native_layer_z": "tolerant", "native_draw": "on", "native_sky": "ps2",
                     "reflection_clip": true, "arachnophobia": false,
                     "presenter": "vulkan", "scene_depth": "high"},
-       "audio":    {"volume": 100, "mute": false},
+       "audio":    {"volume": 100, "mute": false, "voice_volume": 100},
        "controls": {"mouse_sensitivity": 1.0, "invert_y": false,
                     "instant_mouse_look": false, "twin_stick": false, "stick_turn_speed": 100,
                     "invert_stick_x": false, "invert_stick_y": false,
@@ -144,6 +144,7 @@ PortSettings port_settings = {
     .fov = 64,
     .game_speed = 1.f,
     .volume = 100,
+    .voice_volume = 100,
     .ui_scale = 1.0f,
     .presenter = PORT_PRESENTER_VULKAN,
     .native_lod = 1, /* GSN_LOD_SCALE */
@@ -648,6 +649,7 @@ void port_settings_load(void) {
     audio = cJSON_GetObjectItemCaseSensitive(document, "audio");
     s->volume = (int)read_number(audio, "volume", s->volume, 0, 100);
     s->mute = read_bool(audio, "mute", s->mute);
+    s->voice_volume = (int)read_number(audio, "voice_volume", s->voice_volume, 0, 100);
     read_controls(cJSON_GetObjectItemCaseSensitive(document, "controls"));
     s->myus_necklace = read_bool(cJSON_GetObjectItemCaseSensitive(document, "mods"), "myus_necklace", s->myus_necklace);
     s->door_speed = (int)read_number(cJSON_GetObjectItemCaseSensitive(document, "mods"), "door_speed", s->door_speed, 1, 8);
@@ -842,6 +844,7 @@ void port_settings_load(void) {
 
 void port_settings_apply_audio(void) {
     port_audio_set_volume(port_settings.mute ? 0.0f : (float)port_settings.volume / 100.0f);
+    port_voice_set_volume((float)port_settings.voice_volume / 100.0f);
 }
 
 /* ---- Writing ---------------------------------------------------------------------------------- */
@@ -1003,6 +1006,7 @@ void port_settings_save(void) {
     audio = section("audio");
     put(audio, "volume", cJSON_CreateNumber(s->volume));
     put(audio, "mute", cJSON_CreateBool(s->mute));
+    put(audio, "voice_volume", cJSON_CreateNumber(s->voice_volume));
     write_controls(section("controls"));
     put(section("mods"), "game_speed", cJSON_CreateNumber(s->game_speed));
     put(section("mods"), "myus_necklace", cJSON_CreateBool(s->myus_necklace));
