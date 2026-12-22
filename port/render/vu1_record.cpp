@@ -231,11 +231,16 @@ void clip_all(bool *clip, uint32_t n, const int32_t *q, size_t stride, bool inte
     }
 }
 
-// vu1_record_000's maths in one arithmetic: the vertex matrix, the light directions and the point lights
-template <class A> void record_000_maths(Vu1Record &k, const RdDraw &d, const RdCamera &cam) {
+// vu1_record_000's maths in one arithmetic: the vertex matrix, and (lights) the light directions and the point lights
+template <class A> void record_000_maths(Vu1Record &k, const RdDraw &d, const RdCamera &cam, bool lights) {
     const float *m = &d.model[0][0];
     for (int col = 0; col < 4; col++) {
         vu_transform4<A>(&k.vertex[col * 4], &cam.world_screen[0][0], &m[col * 4]);
+    }
+    if (!lights) {
+        return;
+    }
+    for (int col = 0; col < 4; col++) {
         vu_transform4<A>(&k.light_dir[col * 4], &d.light_dir[0][0], &m[col * 4]);
     }
     for (int l = 0; l < 4; l++) {
@@ -255,23 +260,38 @@ template <class A> void record_000_maths(Vu1Record &k, const RdDraw &d, const Rd
     }
 }
 
+// record_000_maths the fast way where it can be trusted, else the exact way
+void record_maths(Vu1Record &k, const RdDraw &d, const RdCamera &cam, bool lights) {
+    bool done = false;
+#if VU1_RECORD_FAST
+    if (vu1_record_fast && !any_huge(&cam.world_screen[0][0], 16) && !any_huge(&d.model[0][0], 16) &&
+        (!lights || (!any_huge(&d.light_dir[0][0], 16) && !any_huge(&d.point_pos[0][0], 16)))) {
+        FastMode mode;
+        record_000_maths<Fast>(k, d, cam, lights);
+        done = mode.clean();
+    }
+#endif
+    if (!done) {
+        record_000_maths<Exact>(k, d, cam, lights);
+    }
+}
+
+void record_flags(Vu1Record &k, const RdDraw &d) {
+    if (d.flags & RD_DRAW_WAVE_UVS) {
+        memcpy(k.wave, d.parent, sizeof(k.wave));
+        k.info[3] |= VU1_WAVE;
+    }
+    if (d.flags & RD_DRAW_FAR_Z) {
+        k.info[3] |= VU1_FAR;
+    }
+}
+
 } // namespace
 
 Vu1Record vu1_record_000(const RdDraw &d, const RdCamera &cam) {
     Vu1Record k;
     memset(&k, 0, sizeof(k));
-    bool done = false;
-#if VU1_RECORD_FAST
-    if (vu1_record_fast && !any_huge(&cam.world_screen[0][0], 16) && !any_huge(&d.model[0][0], 16) &&
-        !any_huge(&d.light_dir[0][0], 16) && !any_huge(&d.point_pos[0][0], 16)) {
-        FastMode mode;
-        record_000_maths<Fast>(k, d, cam);
-        done = mode.clean();
-    }
-#endif
-    if (!done) {
-        record_000_maths<Exact>(k, d, cam);
-    }
+    record_maths(k, d, cam, true);
     memcpy(k.model, d.model, sizeof(k.model));
     memcpy(k.view, cam.view, sizeof(k.view));
     memcpy(k.screen, cam.screen, sizeof(k.screen));
@@ -282,24 +302,20 @@ Vu1Record vu1_record_000(const RdDraw &d, const RdCamera &cam) {
         memcpy(&k.point_col[l * 4], d.point_col[l], 16);
     }
     k.info[0] = std::max(0, std::min(4, int32_t(int16_t(d.point_count))));
-    if (d.flags & RD_DRAW_WAVE_UVS) {
-        memcpy(k.wave, d.parent, sizeof(k.wave));
-        k.info[3] |= VU1_WAVE;
-    }
-    if (d.flags & RD_DRAW_FAR_Z) {
-        k.info[3] |= VU1_FAR;
-    }
+    record_flags(k, d);
     return k;
 }
 
+// 0x000's, without lights or fog: their maths is not done either (the shadows' lights, left as they were, took all of a
+// record's the exact way)
 Vu1Record vu1_record_5a0(const RdDraw &d, const RdCamera &cam) {
-    Vu1Record k = vu1_record_000(d, cam);
-    memset(k.light_dir, 0, sizeof(k.light_dir));
-    memset(k.light_col, 0, sizeof(k.light_col));
-    memset(k.fog, 0, sizeof(k.fog));
-    memset(k.point_pos, 0, sizeof(k.point_pos));
-    memset(k.point_col, 0, sizeof(k.point_col));
-    k.info[0] = 0;
+    Vu1Record k;
+    memset(&k, 0, sizeof(k));
+    record_maths(k, d, cam, false);
+    memcpy(k.model, d.model, sizeof(k.model));
+    memcpy(k.view, cam.view, sizeof(k.view));
+    memcpy(k.screen, cam.screen, sizeof(k.screen));
+    record_flags(k, d);
     return k;
 }
 

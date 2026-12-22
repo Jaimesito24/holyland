@@ -11,6 +11,7 @@
 
 #include "libvu0.h"
 #include "port/vu_float.h"
+#include "port/vu_float4.h"
 
 typedef float Vec[4];
 typedef float Mat[4][4];
@@ -136,6 +137,11 @@ void sceVu0ApplyMatrix(void *dst, void *m, void *v) {
     float acc;
     int i;
 
+#if VU_FLOAT4
+    if (vu4_apply(dst, m, v, 1)) {
+        return;
+    }
+#endif
     for (i = 0; i < 4; i++) {
         acc = Vu_FMul(a[0][i], x[0]);
         acc = Vu_FAdd(acc, Vu_FMul(a[1][i], x[1]));
@@ -152,6 +158,11 @@ void sceVu0MulMatrix(void *dst, void *m0, void *m1) {
     Mat r;
     int i;
 
+#if VU_FLOAT4
+    if (vu4_apply(dst, m0, m1, 4)) {
+        return;
+    }
+#endif
     for (i = 0; i < 4; i++) {
         sceVu0ApplyMatrix(r[i], m0, b[i]);
     }

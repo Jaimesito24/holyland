@@ -215,6 +215,14 @@ public:
     // The colours a texture with this TEX0 sees, from the mirror
     ClutColours clut_colours(uint64_t tex0, uint64_t texa) const;
 
+    // Names for what the store answers from, for a caller keeping its answers: while pages_id is the same, resolve
+    // answers a question with the same texels from the same chunks (their order in its key, that of their last uploads,
+    // aside), and while clut_id is, clut_colours answers this TEX0 (its PSM, CPSM and CSA) as it did ({0, 0}: no palette
+    // texture, no CLUT read). A name is never given to anything else, forget or not; another name may answer the same.
+    // (Not reads: a watch does not note them.)
+    uint64_t pages_id() const;
+    std::array<uint64_t, 2> clut_id(uint64_t tex0) const;
+
     // The GS's 4 MB as the uploads made it (each kept chunk written in the order it came, over zeroes): a save
     // state's VRAM, which the caller completes with what its surfaces drew
     std::vector<uint8_t> vram_image();

@@ -162,9 +162,9 @@ struct BoundTexture {
     uint32_t sampling = 0;
     bool ok = false;
     uint8_t alpha_lo = 0, alpha_hi = 255;
-    std::array<uint32_t, 256> clut{}; // (SRC_INDEX)
-    uint32_t finer = 1;               // (SRC_SAMPLED: SampledTexture's)
-    uint32_t width = 0, height = 0;   // (... and the texture's size in its texels)
+    std::shared_ptr<const std::array<uint32_t, 256>> clut; // (SRC_INDEX; shared: a batch's texture is copied for each)
+    uint32_t finer = 1;                                    // (SRC_SAMPLED: SampledTexture's)
+    uint32_t width = 0, height = 0;                        // (... and the texture's size in its texels)
 };
 
 struct PixelBox {
@@ -258,12 +258,14 @@ public:
     void set_sampling(int lod, uint32_t aniso) override {
         lod_mode_ = lod;
         aniso_ = std::clamp(aniso, 1u, 16u);
+        bind_serial_++;
     }
     void set_2d(int mode) override {
         mode_2d_ = mode;
     }
     void set_font(int font) override {
         finer_asked_.sharp_font = font == GSN_FONT_SHARP;
+        bind_serial_++;
     }
     static_assert(GSN_PAD_NONE - GSN_PAD_SOUTH == int(PadButton::unbound));
     void set_glyphs(const GsnGlyphs &glyphs) override {
@@ -279,9 +281,11 @@ public:
             }
         }
         finer_asked_.buttons = std::move(looks);
+        bind_serial_++;
     }
     void set_disc(std::string_view disc) override {
         finer_asked_.disc.assign(disc);
+        bind_serial_++;
     }
 
     // ---- The front end's events ----
@@ -334,9 +338,8 @@ public:
                 b.texture = last_native_.texture;
                 counts_.textures_reused++;
             } else {
-                b.texture = bind_texture(b.state, 1u << std::min(bits(b.state.tex0, 26, 4), 10u),
-                                         1u << std::min(bits(b.state.tex0, 30, 4), 10u));
-                last_native_ = {true, b.state, store_events_, b.texture, texture_pages(b.state)};
+                bind_native(b.state);
+                b.texture = last_native_.texture;
             }
         }
         if (sphere_of_first && fuse_on_ && fuse_280(b)) {
@@ -636,6 +639,7 @@ public:
         texture_bytes_ = ByteTracker{};
         clut_serial_++;
         store_events_++;
+        bind_serial_++;
         last_native_ = {};
         alpha_clear_ = nullptr;
         alpha_watches_.clear();
@@ -897,6 +901,7 @@ public:
             device_.next_frame_context();
         }
         frame_++;
+        bind_serial_++;
         evict_textures();
         let_go_of_idle_depth();
         vram_diag::tick();
@@ -3920,6 +3925,7 @@ private:
         }
         draw_all_held(); // (into the images of the scale they were drawn at, blitted below)
         scale_ = pending_scale_;
+        bind_serial_++;
         last_scanout_ = {};
         for (auto *list : {&colour_, &depth_}) {
             for (auto &s : *list) {
@@ -4051,7 +4057,7 @@ private:
             b.rows = std::max(rows, a.texture->read_rows);
             b.ok = true;
             if (b.src == SRC_INDEX) {
-                b.clut = store_.clut_colours(s.tex0, s.texa).rgba;
+                b.clut = std::make_shared<const std::array<uint32_t, 256>>(store_.clut_colours(s.tex0, s.texa).rgba);
             }
             return b;
         }
@@ -4890,6 +4896,30 @@ private:
         return {lo, hi};
     }
 
+    // Whether a 3D batch's alpha test passes at every pixel, its alpha known (alpha_range): then drawn as if it had none,
+    // by the shader that discards nothing. Apple's GPUs leave out the pixels a nearer triangle hides only where neither
+    // can be discarded. (Not with DATE: discarded by it all the same.)
+    static bool alpha_test_passes(const Batch &b, uint32_t atst, uint32_t aref) {
+#ifdef __APPLE__
+        if (!alpha_known(b) || (!b.native && b.sprites) || !bits(b.state.test, 16, 1) || bits(b.state.test, 14, 1)) {
+            return false;
+        }
+        const AlphaRange a = alpha_range(b);
+        switch (atst) {
+        case 2: return a.hi < aref;
+        case 3: return a.hi <= aref;
+        case 4: return a.lo == aref && a.hi == aref;
+        case 5: return a.lo >= aref;
+        case 6: return a.lo > aref;
+        case 7: return a.hi < aref || a.lo > aref;
+        default: return false;
+        }
+#else
+        (void)b, (void)atst, (void)aref;
+        return false;
+#endif
+    }
+
     // (exact Z, pcr_canvas.cpp's) A decal: a blended draw Z tested GEQUAL whose blend shows what is under it somewhere
     // (not blend_covers): tested with the top fine part of its whole Z, so that it ties with a surface of its whole Z
     // under it whatever their fine parts, as on the GS (pcr_exact_z.h's pcr_whole_depth)
@@ -4911,9 +4941,13 @@ private:
         if (c == 2) {
             return bits(s.alpha, 32, 8) >= 0x80;
         }
-        bool vertices_known = !b.native || (b.native_alpha_is_one && (b.nb.program == NativeProgram::vu1_000 ||
-                                                                      b.nb.program == NativeProgram::vu1_280));
-        return c == 0 && vertices_known && alpha_range(b).lo >= 0x80;
+        return c == 0 && alpha_known(b) && alpha_range(b).lo >= 0x80;
+    }
+
+    // Whether a batch's vertices' alpha is known (alpha_range's)
+    static bool alpha_known(const Batch &b) {
+        return !b.native || (b.native_alpha_is_one && (b.nb.program == NativeProgram::vu1_000 ||
+                                                       b.nb.program == NativeProgram::vu1_280));
     }
 
     static bool blend_is_source(const Batch &b) {
@@ -5181,7 +5215,7 @@ private:
             } else {
                 m.texels = bt.image;
                 if (bt.src == SRC_INDEX) {
-                    m.clut = clut_index(bt.clut);
+                    m.clut = clut_index(*bt.clut);
                 }
             }
         }
@@ -5208,6 +5242,8 @@ private:
         std::array<PassBits, 2> passes{};
         uint32_t pass_count = 0;
         if (!ate || atst == 1) {
+            passes[pass_count++] = {0, true, true, zwrite};
+        } else if (alpha_test_passes(b, atst, bits(s.test, 4, 8))) {
             passes[pass_count++] = {0, true, true, zwrite};
         } else {
             PassBits fail = {2, afail == 1 || afail == 3, afail == 1, afail == 2 && zwrite};
@@ -5831,6 +5867,49 @@ private:
         BoundTexture texture;
         std::bitset<512> pages; // (what its texture reads: every level's)
     } last_native_;
+    // Native batches' textures lately bound (bind_texture's answers, read whole), by the registers it reads; the same
+    // again while the store answers from the same (its names) and nothing else it reads changed (bind_serial_: the
+    // vblank, which the textures' last use is counted by, a setting, the scale). The model parts go through the same
+    // few textures, a TEX0 and CLUT load each. Never a target's copy, nor a picture that may be a sign's
+    // (port_sign_finer: a finer one may come at any time).
+    struct KeptBind {
+        uint64_t serial = 0; // (bind_serial_ then; 0: none)
+        std::array<uint64_t, 7> regs{};
+        uint64_t pages_id = 0;
+        std::array<uint64_t, 2> clut_id{};
+        BoundTexture texture;
+        std::bitset<512> pages;
+    };
+    std::array<KeptBind, 256> kept_binds_;
+    uint64_t bind_serial_ = 1;
+
+    // A native batch's texture bound into last_native_
+    void bind_native(const DrawState &s) {
+        // (TEST: gpu_levels_for's ZTE and ZTST)
+        const std::array<uint64_t, 7> regs = {s.tex0,    s.tex1,    s.clamp,         s.texa,
+                                              s.miptbp1, s.miptbp2, s.test & 0x70000};
+        uint64_t h = 0;
+        for (uint64_t v : regs) {
+            h = (h ^ v) * 0x9E3779B97F4A7C15ull;
+            h ^= h >> 29;
+        }
+        KeptBind &kept = kept_binds_[h >> 56];
+        const uint64_t pages_id = store_.pages_id();
+        const std::array<uint64_t, 2> clut_id = store_.clut_id(s.tex0);
+        if (kept.serial == bind_serial_ && kept.pages_id == pages_id && kept.clut_id == clut_id && kept.regs == regs) {
+            const BoundTexture &t = kept.texture;
+            counts_.textures_sampled += t.src == SRC_SAMPLED ? 1 : 0;
+            counts_.textures_gpu_levels += t.src == SRC_SAMPLED && t.finer == 1 && (t.sampling & tex1_gpu_levels) ? 1 : 0;
+            last_native_ = {true, s, store_events_, t, kept.pages};
+            return;
+        }
+        BoundTexture t = bind_texture(s, 1u << std::min(bits(s.tex0, 26, 4), 10u), 1u << std::min(bits(s.tex0, 30, 4), 10u));
+        last_native_ = {true, s, store_events_, t, texture_pages(s)};
+        const bool may_be_sign = t.width == 512 && t.height == 256;
+        if (t.ok && t.src != SRC_SURFACE && !may_be_sign) {
+            kept = {bind_serial_, regs, pages_id, clut_id, std::move(t), last_native_.pages};
+        }
+    }
 
     // The pages a draw's texture may read: each level's (TEX0's, MIPTBP1's and MIPTBP2's), as the store reads them
     static std::bitset<512> texture_pages(const DrawState &s) {

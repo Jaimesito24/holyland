@@ -690,6 +690,10 @@ void port_controls_listen_cancel(void) {
 void port_controls_sample_mouse(void) {
 }
 
+int port_controls_samples_mouse(void) {
+    return 0;
+}
+
 PortDevice port_controls_device(void) {
     return PORT_DEVICE_KEYS;
 }
@@ -1207,6 +1211,10 @@ void port_controls_sample_mouse(void) {
     pc.yaw += dx * RADIANS_PER_PIXEL * sensitivity;
     pc.pitch += (invert_y ? dy : -dy) * RADIANS_PER_PIXEL * sensitivity;
     lead_waiting();
+}
+
+int port_controls_samples_mouse(void) {
+    return diag_spin_rad_s() != 0.0 || (port_options.input == NULL && !port_options.headless && lead_on());
 }
 
 /* Where the mouse is over the menus' 4:3 2D, as a fraction (port_menu_pointer_mouse): 0 when it is not over

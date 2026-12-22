@@ -30,6 +30,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -238,8 +239,13 @@ public:
         return true;
     }
 
-    // (the PC renderer's thread) The next message, or none when it is to stop
+    // (the PC renderer's thread) The next message, or none when it is to stop. The game's packets at the front are taken
+    // together, up to PACKETS_TAKEN, and given one by one: the lock, which the senders want for each of ~28 000 packets a
+    // second, once for all of them. Until the last is done the thread is busy and their bytes are held.
     std::optional<Message> take() {
+        if (taken_given_ < taken_.size()) {
+            return Message(std::move(taken_[taken_given_++]));
+        }
         std::unique_lock<std::mutex> hold(lock_);
         if (messages_.empty() && !stopping_) {
             ZoneScope zone(pc_inbox_waits_for_work_zone);
@@ -251,13 +257,29 @@ public:
         Message message = std::move(messages_.front());
         messages_.pop_front();
         busy_ = true;
+        taken_.clear();
+        taken_given_ = 0;
+        if (std::holds_alternative<GifPacket>(message)) {
+            while (!messages_.empty() && taken_.size() < PACKETS_TAKEN - 1) {
+                GifPacket *packet = std::get_if<GifPacket>(&messages_.front());
+                if (!packet) {
+                    break;
+                }
+                taken_.push_back(std::move(*packet));
+                messages_.pop_front();
+            }
+        }
         return message;
     }
 
     // (the PC renderer's thread) The message taken is done
     void done(size_t bytes) {
+        taken_bytes_ += bytes;
+        if (taken_given_ < taken_.size()) {
+            return; // (the packets taken with it first)
+        }
         std::lock_guard<std::mutex> hold(lock_);
-        held_bytes_ -= bytes;
+        held_bytes_ -= std::exchange(taken_bytes_, 0);
         busy_ = false;
         room_.notify_all();
         idle_.notify_all();
@@ -399,6 +421,11 @@ public:
 
 private:
     static constexpr size_t MAX_HELD_BYTES = size_t(32) << 20; // (the packets not yet worked on)
+    static constexpr size_t PACKETS_TAKEN = 64;
+    // (the PC renderer's thread alone) the packets taken with the last message taken, how many of them were given, and
+    // the bytes done since the lock was last held for it
+    std::vector<GifPacket> taken_;
+    size_t taken_given_ = 0, taken_bytes_ = 0;
     std::mutex lock_;
     std::condition_variable wake_, idle_, room_;
     std::deque<Message> messages_;

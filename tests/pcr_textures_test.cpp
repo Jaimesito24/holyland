@@ -23,6 +23,7 @@
 #include <cstring>
 #include <initializer_list>
 #include <iterator>
+#include <map>
 #include <vector>
 
 #include "gsn_vram.h"
@@ -212,6 +213,7 @@ struct Tally {
     uint64_t uploads = 0, sent_again = 0, made_again = 0, draws = 0, copies = 0, copies_checked = 0, read_backs = 0, forgets = 0;
     uint64_t answers[3] = {};
     uint64_t texels = 0, mipmapped = 0, other_format = 0, clut_compared = 0, clut_csm2 = 0, clut_16 = 0;
+    uint64_t draws_again = 0, named_answers = 0, named_colours = 0; // (a rectangle drawn again; asked again under a name)
     uint64_t stretches = 0; // (watched stretches compared with the walking store's)
     uint64_t failures = 0;
 };
@@ -257,6 +259,15 @@ struct Run {
         uint64_t chunk; // (the store's, 0 if it refused it)
     };
     std::vector<Sent> recent; // (uploads to send again)
+    struct Load {
+        uint64_t tex0, texclut;
+    };
+    std::vector<Load> loads; // (CLUT loads to make again)
+    // what the store answered under its names (clut_id with TEX0's PSM, CPSM and CSA, and TEXA; pages_id with the
+    // question): the same name, the same answer
+    std::map<std::array<uint64_t, 4>, pcr::ClutColours> named_colours;
+    uint64_t named_pages = 0;
+    std::map<std::array<uint64_t, 7>, pcr::TextureAnswer> named_answers;
 
     Run(uint64_t seed, pcr::TextureStoreLimits limits)
         : rng{seed * 0x9E3779B97F4A7C15ull + 1}, store(limits), walker(walking(limits)) {}
@@ -358,11 +369,19 @@ struct Run {
         }
     }
 
+    std::array<pcr::VramRect, 2> last_drawn{}; // (as a scene draws again and again into its colour and depth)
+
     // A draw into a surface: random pixels in the reference, drawn in the store
     void random_draw() {
         static const uint32_t formats[] = {GSN_PSMCT32, GSN_PSMCT24, GSN_PSMCT16, GSN_PSMCT16S, GSN_PSMT8};
         pcr::VramRect r{rng.below(2048), 1 + rng.below(4), formats[rng.below(5)], rng.below(64), rng.below(64),
                         1 + rng.below(64), 1 + rng.below(32)};
+        if (last_drawn[1].width_px != 0 && rng.one_in(2)) {
+            r = last_drawn[rng.below(2)];
+            tally.draws_again++;
+        } else {
+            last_drawn = {last_drawn[1], r};
+        }
         gs.draw(r, rng);
         store.drawn(r);
         walker.drawn(r);
@@ -448,6 +467,21 @@ struct Run {
         if (a.source != w.source || !(a.key == w.key) || a.missing.level != w.missing.level ||
             a.missing.block != w.missing.block) {
             fail(tally, "a resolve's answer is not the walking store's");
+        }
+        if (named_pages != store.pages_id()) {
+            named_pages = store.pages_id();
+            named_answers.clear();
+        }
+        auto [named, first] = named_answers.try_emplace(
+            {regs.tex0, regs.tex1, regs.miptbp1, regs.miptbp2, regs.clamp, cols_read, rows_read}, a);
+        tally.named_answers += !first;
+        pcr::TextureKey then = named->second.key, now = a.key;
+        std::sort(then.chunks.begin(), then.chunks.end());
+        std::sort(now.chunks.begin(), now.chunks.end());
+        if (named->second.source != a.source || !(then == now) ||
+            (a.texture && (named->second.texture->rgba != a.texture->rgba ||
+                           named->second.texture->indices != a.texture->indices))) {
+            fail(tally, "a resolve's answer changed under the same name");
         }
         return a;
     }
@@ -554,17 +588,45 @@ struct Run {
         }
         uint64_t tex0 = tex0_of(0, 1, psm, 4, 4) | uint64_t(cbp) << 37 | uint64_t(cpsm) << 51 | uint64_t(csm) << 55 |
                         uint64_t(csa) << 56 | uint64_t(cld) << 61;
+        load_and_compare(tex0, texclut);
+        // (loads made before made again, nothing uploaded between: kept, and into the rows others were loaded over; to
+        // another CSA too)
+        loads.push_back({tex0, texclut});
+        if (loads.size() > 6) {
+            loads.erase(loads.begin());
+        }
+        for (uint32_t i = rng.below(5); i > 0; i--) {
+            const Load &l = loads[rng.below(uint32_t(loads.size()))];
+            uint64_t other_csa = rng.one_in(3) ? uint64_t(rng.below(32)) << 56 : l.tex0 & uint64_t(31) << 56;
+            load_and_compare((l.tex0 & ~(uint64_t(0xFF) << 56)) | other_csa | uint64_t(1) << 61, l.texclut);
+        }
+    }
+
+    void load_and_compare(uint64_t tex0, uint64_t texclut) {
+        const bool csm = field(tex0, 55, 1) != 0;
+        const uint32_t psm = field(tex0, 20, 6);
+        const bool eight = psm == GSN_PSMT8 || psm == GSN_PSMT8H;
         if (store.load_clut(tex0, texclut) != walker.load_clut(tex0, texclut)) {
             fail(tally, "a CLUT load is not the walking store's");
         }
         gs.load_clut(tex0, texclut);
-        uint64_t texa = uint64_t(rng.below(256)) | uint64_t(rng.below(2)) << 15 | uint64_t(rng.below(256)) << 32;
+        // (a few TEXAs only, so that a name is met again with the same)
+        static const uint64_t texas[] = {0x80, 0x8000008000ull | 0x10, 0x7F00008033ull, 0};
+        uint64_t texa = rng.one_in(2) ? texas[rng.below(4)]
+                                      : uint64_t(rng.below(256)) | uint64_t(rng.below(2)) << 15 | uint64_t(rng.below(256)) << 32;
         // the colours of this TEX0, and of another CSA's over the same buffer
         for (uint64_t read : {tex0, (tex0 & ~(uint64_t(31) << 56)) | uint64_t(rng.below(32)) << 56}) {
             pcr::ClutColours mine = store.clut_colours(read, texa);
             pcr::ClutColours walked = walker.clut_colours(read, texa);
             if (mine.rgba != walked.rgba || mine.from_uploads != walked.from_uploads) {
                 fail(tally, "a CLUT's colours are not the walking store's");
+            }
+            const std::array<uint64_t, 2> id = store.clut_id(read);
+            auto [named, first] = named_colours.try_emplace(
+                {id[0], id[1], read & (0x3Full << 20 | 0xFull << 51 | 0x1Full << 56), texa}, mine);
+            tally.named_colours += !first;
+            if (named->second.rgba != mine.rgba || named->second.from_uploads != mine.from_uploads) {
+                fail(tally, "a CLUT's colours changed under the same name");
             }
             if (!mine.from_uploads) {
                 continue;
@@ -686,6 +748,9 @@ bool vram_round_trip(uint64_t seed) {
     restored_walker.restore_vram(image);
     std::swap(run.store, restored);
     std::swap(run.walker, restored_walker);
+    run.named_pages = 0; // (another store: names of its own)
+    run.named_answers.clear();
+    run.named_colours.clear();
     uint64_t failures = run.tally.failures;
     for (int i = 0; i < 300; i++) {
         run.resolve_placed();
@@ -715,7 +780,7 @@ bool run_seed(uint64_t seed) {
     printf("seed %llu: %llu uploads (%llu sent again, %llu from their chunk), %llu draws, %llu copies (%llu read back as uploads), %llu read-backs, %llu forgets; textures %llu from uploads, %llu drawn, "
            "%llu not uploaded (%llu mipmapped, %llu in another format); %llu texels compared; CLUTs %llu compared (%llu "
            "CSM2, %llu of 16); store: %llu chunks kept, %llu decodes, %llu hits, %llu answered kept, %llu CLUT decodes, %llu refused; "
-           "%llu stretches compared\n",
+           "%llu stretches compared; %llu draws over a rectangle again, %llu answers and %llu CLUTs under a name met before\n",
            (unsigned long long)seed, (unsigned long long)t.uploads, (unsigned long long)t.sent_again, (unsigned long long)t.made_again,
            (unsigned long long)t.draws,
            (unsigned long long)t.copies, (unsigned long long)t.copies_checked, (unsigned long long)t.read_backs, (unsigned long long)t.forgets, (unsigned long long)t.answers[0],
@@ -723,10 +788,12 @@ bool run_seed(uint64_t seed) {
            (unsigned long long)t.other_format, (unsigned long long)t.texels, (unsigned long long)t.clut_compared,
            (unsigned long long)t.clut_csm2, (unsigned long long)t.clut_16, (unsigned long long)c.chunks_kept,
            (unsigned long long)c.decodes, (unsigned long long)c.decode_hits, (unsigned long long)c.resolves_kept,
-           (unsigned long long)c.clut_decodes, (unsigned long long)c.uploads_refused, (unsigned long long)t.stretches);
+           (unsigned long long)c.clut_decodes, (unsigned long long)c.uploads_refused, (unsigned long long)t.stretches,
+           (unsigned long long)t.draws_again, (unsigned long long)t.named_answers, (unsigned long long)t.named_colours);
     Tally check = t;
     bool met_all = t.answers[0] > 100 && c.resolves_kept > 100 && t.stretches > 20 && t.answers[1] > 0 && t.answers[2] > 0 && t.mipmapped > 0 && t.other_format > 0 &&
-                   t.clut_compared > 50 && t.sent_again > 0 && t.clut_csm2 > 0 && t.clut_16 > 0 && c.uploads_refused > 0;
+                   t.clut_compared > 50 && t.sent_again > 0 && t.clut_csm2 > 0 && t.clut_16 > 0 && c.uploads_refused > 0 &&
+                   t.draws_again > 0 && t.named_answers > 0 && t.named_colours > 0;
     if (!met_all) {
         fail(check, "a kind of answer was not met: the test tests too little");
     }

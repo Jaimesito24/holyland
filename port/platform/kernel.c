@@ -376,13 +376,20 @@ static void zone_resume(void) {
 /* Until `until` (the wall time): asleep, the mouse read every half millisecond meanwhile with --frame-rate above 30
    (instant mouse look's readings: port_controls_sample_mouse) */
 static void wait_reading_mouse(double until) {
+    int reads = port_frame_interp();
+
+#ifdef __APPLE__
+    /* (nothing to read: asleep to the end in one go. Each wake costs a fanless Mac power, and port_sleep is on time
+       there whatever its length) */
+    reads = reads && port_controls_samples_mouse();
+#endif
     for (;;) {
         double now = port_wall_seconds(), rest = until - now;
 
         if (rest <= 0) {
             return;
         }
-        if (port_frame_interp()) {
+        if (reads) {
             port_controls_sample_mouse();
             rest = rest < 0.0005 ? rest : 0.0005;
         }

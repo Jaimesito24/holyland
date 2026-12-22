@@ -227,6 +227,8 @@ void port_controls_read(unsigned int *buttons, int axis[4], void *sdl_controller
 /* (the game's thread) Between vblanks, as it waits and works: the mouse's motion read now for instant mouse look's
    readings (port/include/port/mouse_lead.h), at most every half millisecond; nothing outside play */
 void port_controls_sample_mouse(void);
+/* Whether it would read anything: instant mouse look is on, and a person plays */
+int port_controls_samples_mouse(void);
 /* (While a layer over the game holds the input, port_overlay_holds_input, the game gets nothing, and what is held when
    the last one closes is ignored until let go: port_controls_read asks at each vblank, the one place that decides.) */
 

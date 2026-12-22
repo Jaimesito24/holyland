@@ -1738,8 +1738,13 @@ if(APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64)$")
     add_executable(fiber_test tests/fiber_test.c port/platform/fiber.c)
     target_include_directories(fiber_test PRIVATE port/include)
     target_compile_options(fiber_test PRIVATE ${KF4_GAME_FLAGS})
+    # VU arithmetic four lanes at once (port/include/port/vu_float4.h) against the exact way
+    add_executable(vu_float4_test tests/vu_float4_test.c)
+    target_include_directories(vu_float4_test PRIVATE port/include)
+    target_compile_options(vu_float4_test PRIVATE ${KF4_GAME_FLAGS} ${KF4_EE_FLOAT_FLAGS})
     if(KF4_TESTS)
         add_test(NAME fiber COMMAND fiber_test)
+        add_test(NAME vu_float4 COMMAND vu_float4_test)
     endif()
 endif()
 

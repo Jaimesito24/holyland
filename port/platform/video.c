@@ -1411,6 +1411,10 @@ static void *between_main(void *unused) {
     while (!__atomic_load_n(&between_stop, __ATOMIC_ACQUIRE)) {
         if (between_on() && thread_shows()) {
             show_until(port_wall_seconds() + 0.01, 1);
+#ifdef __APPLE__
+        } else if (!between_on()) {
+            port_sleep(0.02); /* (60 a second and below: nothing for this thread, so fewer wakes, each of which costs power) */
+#endif
         } else {
             port_sleep(0.002);
         }

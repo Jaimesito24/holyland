@@ -188,6 +188,7 @@ static void check_fast_against_exact() {
             (&d.point_pos[0][0])[i] = troubled && rng() % 8 == 0 ? trouble_float() : random_float();
         }
         d.point_count = int32_t(rng() % 5);
+        d.flags = (rng() % 2 ? RD_DRAW_WAVE_UVS : 0) | (rng() % 2 ? RD_DRAW_FAR_Z : 0);
         vu1_record_fast = true;
         Vu1Record fast = vu1_record_000(d, cam);
         Vu1Record280 fast2 = vu1_record_280(d, cam);
@@ -196,6 +197,19 @@ static void check_fast_against_exact() {
         Vu1Record280 exact2 = vu1_record_280(d, cam);
         compare("fast against exact: the record", trial, (const float *)&fast, (const float *)&exact,
                 int(sizeof(fast) / 4));
+        // 0x5a0's: 0x000's without its lights and fog
+        Vu1Record unlit = exact;
+        for (float *lights : {unlit.light_dir, unlit.light_col, unlit.point_pos, unlit.point_col}) {
+            memset(lights, 0, 16 * sizeof(float));
+        }
+        memset(unlit.fog, 0, sizeof(unlit.fog));
+        unlit.info[0] = 0;
+        for (bool by_fast : {false, true}) {
+            vu1_record_fast = by_fast;
+            Vu1Record shadow = vu1_record_5a0(d, cam);
+            compare("0x5a0's record", trial, (const float *)&shadow, (const float *)&unlit, int(sizeof(shadow) / 4));
+        }
+        vu1_record_fast = false;
         compare("fast against exact: 0x280's record", trial, (const float *)&fast2, (const float *)&exact2,
                 int(sizeof(fast2) / 4));
 

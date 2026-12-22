@@ -365,6 +365,11 @@ struct Chunk {
     uint64_t hash = 0;
     uint64_t seq = 0;           // the store's count when it was last uploaded
     uint64_t owner_entries = 0; // blocks' owner entries naming it (none: it owns nothing)
+    // all its nibbles are its own since owned_at (the store's count then, its entries' seq), none taken by an upload
+    // since; and the pages they are in
+    bool whole = false;
+    uint64_t owned_at = 0;
+    std::vector<uint16_t> pages;
     std::optional<std::list<uint64_t>::iterator> unowned_at;
 };
 
@@ -449,17 +454,21 @@ struct TextureStore::State {
     TextureStoreLimits limits;
     TextureStoreCounts counts;
     uint64_t seq = 0, next_chunk = 1, last_chunk = 0;
+    uint64_t owned_at = 0; // the count when an upload last took its blocks (own): no owner's seq is past it
     std::vector<std::vector<Owner>> block_owners = std::vector<std::vector<Owner>>(kBlocks);
     // the count when a page was last drawn into or copied over, in its low 24 bits and in its top byte
     std::array<uint64_t, kPages> drawn_low_at{}, drawn_top_at{};
-    // Native batches repeatedly draw the same colour/depth rectangles. Keep only their address mapping,
-    // never their contents or validity: every draw still updates the sequence and invalidates signatures.
+    // Native batches repeatedly draw the same colour/depth rectangles. Keep only their address mapping, and when
+    // their pages were last marked drawn, never their contents or validity. A mark is only ever compared with the
+    // owners' seqs (drawn_over) and with 0, so a rectangle drawn again with no upload since its last mark answers,
+    // and signs its pages, as it did: only its first draw after an upload marks them.
     struct DrawPages {
         bool valid = false;
         VramRect rect;
         std::bitset<kPages> pages;
         std::array<uint16_t, kPages> indices{};
         uint32_t count = 0;
+        uint64_t marked_at = 0; // the count when its pages were last marked (0: not yet)
         bool matches(const VramRect &r) const {
             return valid && rect.bp == r.bp && rect.bw == r.bw && rect.psm == r.psm &&
                    rect.x == r.x && rect.y == r.y && rect.width_px == r.width_px && rect.height_px == r.height_px;
@@ -475,6 +484,7 @@ struct TextureStore::State {
     // each page's signature as last made (512 the CLUT buffer), and the pages changed since (made again when asked)
     mutable std::array<uint64_t, kPages + 1> signatures{};
     mutable std::bitset<kPages + 1> signature_stale = std::bitset<kPages + 1>().set();
+    uint64_t pages_id = 1; // a name for all that the pages (not the CLUT buffer) answer: another where one changed
     // resolve's answers kept, by what was asked (the key without its chunks)
     std::unordered_map<TextureKey, KeptAnswer, KeyHash> answers;
     std::unordered_map<uint64_t, Chunk> chunks;
@@ -497,17 +507,30 @@ struct TextureStore::State {
     // the CLUT buffer mirrored: its 512 halfwords, those not loaded from uploads, the CLD's CBP0/CBP1
     std::array<uint16_t, 512> clut{};
     std::bitset<512> clut_unloaded = std::bitset<512>().set();
-    // counts the mirror's changes (clut, clut_unloaded); clut_colours' last answer, kept with what it was for
-    uint64_t clut_version = 1;
+    // names for the mirror's contents (clut, clut_unloaded), the whole's and each row's of 16 halfwords: another where
+    // one changed, a name never given to other contents; clut_colours' last answer, kept with what it was for
+    uint64_t clut_ids = 1, clut_version = 1;
+    std::array<uint64_t, 32> clut_rows{};
     mutable uint64_t clut_kept_version = 0, clut_kept_tex0 = 0, clut_kept_texa = 0;
     mutable ClutColours clut_kept;
     std::array<uint32_t, 2> clut_cbp = {UINT32_MAX, UINT32_MAX};
+    // CLUT loads from uploads lately made (by a hash of what they were asked): made again as they were while no page
+    // changed. Their entries as the mirror has them, the low halves (or CT16's) and CT32's high ones 256 on, each row
+    // of 16 named id and its number.
+    struct ClutLoad {
+        uint64_t tex0 = 0, texclut = 0; // (what the entries are made from of each)
+        uint64_t pages_id = 0;          // (State::pages_id then; 0: no load)
+        uint64_t id = 0;
+        std::array<uint16_t, 512> halves{};
+    };
+    std::array<ClutLoad, 256> clut_loads;
     std::unordered_map<std::vector<uint64_t>, std::array<uint32_t, 256>, WordsHash> clut_decoded;
     // local copies from uploads made (TextureStore::copied): their registers and source chunks, the chunk they made
     std::unordered_map<std::vector<uint64_t>, uint64_t, WordsHash> copies_made;
 
     uint64_t keep(const TransferRegs &regs, std::span<const uint8_t> bytes, uint64_t pixels);
     void own(uint64_t id);
+    bool owns_still(const Chunk &c) const;
     bool upload_chunk_again(uint64_t chunk);
     void take_nibbles(uint32_t block, uint64_t id, uint64_t seq, const Cover &cover, std::vector<uint64_t> &now_unowned);
     bool drawn_over(uint32_t page, uint64_t seq, uint8_t parts) const;
@@ -521,6 +544,8 @@ struct TextureStore::State {
     void note_reads(const std::vector<PageBlocks> &read) const;
     void note_write(uint32_t block);
     void set_mirror(uint32_t at, uint16_t value, bool unloaded);
+    void name_mirror();
+    void take_load(const ClutLoad &load, uint32_t row, uint32_t rows, bool ct32);
     void lose_entry(uint64_t id, std::vector<uint64_t> &now_unowned);
     void mark_unowned(uint64_t id);
     void mark_owned(Chunk &c);
@@ -577,7 +602,15 @@ uint64_t TextureStore::State::keep(const TransferRegs &regs, std::span<const uin
 // The chunk's nibbles are its own: taken from the uploads before it, which keep the rest
 void TextureStore::State::own(uint64_t id) {
     Chunk &c = chunks.at(id);
-    c.seq = ++seq;
+    // (the game's textures sent again each frame, nothing written over them since: every block's owners, covers and
+    // marks answer as they did, so only the chunk's own count moves, which orders the chunks. Not in a watched stretch:
+    // the blocks written are noted.)
+    if (!watching && owns_still(c)) {
+        c.seq = ++seq;
+        return;
+    }
+    c.seq = owned_at = ++seq;
+    std::bitset<kPages> pages;
     std::vector<uint64_t> now_unowned;
     for (const VramRect &r : upload_rects(c.regs, c.pixels)) {
         each_block(r, [&](uint32_t block, uint32_t x, uint32_t y) {
@@ -589,9 +622,19 @@ void TextureStore::State::own(uint64_t id) {
             }
             note_write(block);
             take_nibbles(block, id, c.seq, cover, now_unowned);
+            pages.set(block / kBlocksPerPage);
             return true;
         });
     }
+    if (c.pages.empty()) {
+        for (uint32_t page = 0; page < kPages; page++) {
+            if (pages[page]) {
+                c.pages.push_back(uint16_t(page));
+            }
+        }
+    }
+    c.whole = true;
+    c.owned_at = c.seq;
     if (c.owner_entries > 0) {
         mark_owned(c);
     }
@@ -599,6 +642,13 @@ void TextureStore::State::own(uint64_t id) {
         mark_unowned(lost);
     }
     let_go_unowned();
+}
+
+// Whether a chunk's nibbles are its own as when it last took them: none taken since, none of its pages drawn over since
+bool TextureStore::State::owns_still(const Chunk &c) const {
+    return c.whole && std::none_of(c.pages.begin(), c.pages.end(), [&](uint16_t page) {
+        return drawn_over(page, c.owned_at, kLowParts | kTopParts);
+    });
 }
 
 // The chunk takes the cover's nibbles of a block: the owners before it lose them (and are let go if they own none),
@@ -615,8 +665,13 @@ void TextureStore::State::take_nibbles(uint32_t block, uint64_t id, uint64_t seq
     }
     size_t kept = 0;
     for (Owner &o : owners) {
+        uint64_t taken = 0;
         for (size_t k = 0; k < cover.size(); k++) {
+            taken |= o.cover[k] & cover[k];
             o.cover[k] &= ~cover[k];
+        }
+        if (taken != 0) {
+            chunks.at(o.chunk).whole = false;
         }
         if (any(o.cover)) {
             owners[kept++] = o;
@@ -646,6 +701,7 @@ uint64_t TextureStore::State::signature_of(uint32_t page) const {
 // Something in the page (512 the CLUT buffer) changed: its signature is made again when next asked
 void TextureStore::State::changed(uint32_t page) {
     signature_stale.set(page);
+    pages_id += page != kClutPage;
 }
 
 // A page's signature: a hash of what the store answers from it, the same for two pages that answer the same. Per block
@@ -748,9 +804,49 @@ void TextureStore::State::note_write(uint32_t block) {
 
 // (the caller marks the CLUT page changed)
 void TextureStore::State::set_mirror(uint32_t at, uint16_t value, bool unloaded) {
-    clut_version += clut[at] != value || clut_unloaded[at] != unloaded;
+    if (clut[at] != value || clut_unloaded[at] != unloaded) {
+        clut_version = clut_rows[at / 16] = ++clut_ids;
+    }
     clut[at] = value;
     clut_unloaded[at] = unloaded;
+}
+
+// The mirror's contents all named anew
+void TextureStore::State::name_mirror() {
+    for (uint64_t &row : clut_rows) {
+        row = ++clut_ids;
+    }
+    clut_version = ++clut_ids;
+}
+
+// A load's entries into the mirror from a row on, those rows it has already left as they are (the caller marks the CLUT
+// page changed)
+void TextureStore::State::take_load(const ClutLoad &load, uint32_t row, uint32_t rows, bool ct32) {
+    if (rows == 16 && ct32) { // (the whole buffer)
+        if (clut_version != load.id) {
+            clut = load.halves;
+            clut_unloaded.reset();
+            for (uint32_t r = 0; r < clut_rows.size(); r++) {
+                clut_rows[r] = load.id + r;
+            }
+            clut_version = load.id;
+        }
+        return;
+    }
+    for (uint32_t high = 0; high < (ct32 ? 32u : 16u); high += 16) {
+        for (uint32_t r = 0; r < rows; r++) {
+            const uint32_t to = row + high + r, from = high + r;
+            if (clut_rows[to] == load.id + from) {
+                continue;
+            }
+            for (uint32_t i = 0; i < 16; i++) {
+                clut[to * 16 + i] = load.halves[from * 16 + i];
+                clut_unloaded.reset(to * 16 + i);
+            }
+            clut_rows[to] = load.id + from;
+            clut_version = ++clut_ids;
+        }
+    }
 }
 
 void TextureStore::State::lose_entry(uint64_t id, std::vector<uint64_t> &now_unowned) {
@@ -1055,8 +1151,6 @@ std::bitset<512> TextureStore::drawn(const VramRect &rect) {
     if (!gsn_psm_valid(r.psm)) {
         r.psm = GSN_PSMCT32; // (a format the GS does not have: all of each word taken as drawn)
     }
-    uint8_t parts = word_parts(r.psm);
-    uint64_t now = ++s.seq;
     State::DrawPages *mapped = nullptr;
     for (auto &entry : s.draw_pages) {
         if (entry.matches(r)) {
@@ -1071,6 +1165,7 @@ std::bitset<512> TextureStore::drawn(const VramRect &rect) {
         mapped->valid = true;
         mapped->pages.reset();
         mapped->count = 0;
+        mapped->marked_at = 0;
         each_page(r, [&](uint32_t page) {
             if (!mapped->pages[page]) {
                 mapped->pages.set(page);
@@ -1078,6 +1173,11 @@ std::bitset<512> TextureStore::drawn(const VramRect &rect) {
             }
         });
     }
+    if (mapped->marked_at > s.owned_at) {
+        return mapped->pages; // (marked after every owner's seq already: State::DrawPages)
+    }
+    uint8_t parts = word_parts(r.psm);
+    uint64_t now = mapped->marked_at = ++s.seq;
     // (the draw writes the page's marks, not any block's owners: no block is written here; only the rectangle's pages
     // are walked, not all of them: a picture drawn again marks every batch's)
     for (uint32_t i = 0; i < mapped->count; i++) {
@@ -1311,27 +1411,62 @@ std::optional<TextureSource> TextureStore::load_clut(uint64_t tex0, uint64_t tex
         return std::nullopt;
     }
     s.counts.clut_loads++;
-    Owners owners = s.owners_of(wrapped(clut_rect(tex0, texclut)), 0);
-    std::array<uint32_t, 256> values{};
-    bool from_uploads = owners.source == TextureSource::FromUploads;
-    if (from_uploads) {
-        s.sort_by_upload(owners.chunks);
-        values = s.clut_from(owners.chunks, tex0, texclut);
-    } else {
-        s.note_read(kClutBlock); // (the entries not loaded keep the mirror's)
-    }
-    s.note_write(kClutBlock);
     bool ct32 = field(tex0, 51, 4) == 0;
     uint32_t entries = has_256_entries(psm) ? 256 : 16;
-    s.changed(kClutPage);
-    for (uint32_t i = 0; i < entries; i++) {
-        uint32_t at = clut_halfword(tex0, i);
-        s.set_mirror(at, from_uploads ? uint16_t(values[i]) : s.clut[at], !from_uploads);
-        if (ct32) {
-            s.set_mirror(at + 256, from_uploads ? uint16_t(values[i] >> 16) : s.clut[at + 256], !from_uploads);
+    // (what the entries are made from: clut_from's key, but for the uploads, which are the same while no page changed)
+    const uint64_t read_of_tex0 = (tex0 & 0x00FFFFE000000000ull) | uint64_t(has_256_entries(psm));
+    const uint64_t read_of_texclut = field(tex0, 55, 1) != 0 ? texclut & 0x3FFFFF : 0;
+    State::ClutLoad &load = s.clut_loads[mix(read_of_tex0, read_of_texclut) >> 56];
+    if (s.limits.answers_kept != 0 && !s.watching && load.pages_id == s.pages_id && load.tex0 == read_of_tex0 && load.texclut == read_of_texclut) {
+        s.counts.clut_hits++;
+    } else {
+        Owners owners = s.owners_of(wrapped(clut_rect(tex0, texclut)), 0);
+        if (owners.source != TextureSource::FromUploads) {
+            s.note_read(kClutBlock); // (the entries not loaded keep the mirror's)
+            s.note_write(kClutBlock);
+            s.changed(kClutPage);
+            for (uint32_t i = 0; i < entries; i++) {
+                uint32_t at = clut_halfword(tex0, i);
+                s.set_mirror(at, s.clut[at], true);
+                if (ct32) {
+                    s.set_mirror(at + 256, s.clut[at + 256], true);
+                }
+            }
+            return owners.source;
+        }
+        s.sort_by_upload(owners.chunks);
+        std::array<uint32_t, 256> values = s.clut_from(owners.chunks, tex0, texclut);
+        load.tex0 = read_of_tex0;
+        load.texclut = read_of_texclut;
+        load.pages_id = s.pages_id;
+        load.id = s.clut_ids + 1;
+        s.clut_ids += load.halves.size() / 16;
+        for (uint32_t i = 0; i < entries; i++) {
+            load.halves[i] = uint16_t(values[i]);
+            load.halves[i + 256] = uint16_t(values[i] >> 16);
         }
     }
-    return owners.source;
+    s.note_write(kClutBlock);
+    s.changed(kClutPage);
+    s.take_load(load, clut_halfword(tex0, 0) / 16, entries / 16, ct32);
+    return TextureSource::FromUploads;
+}
+
+uint64_t TextureStore::pages_id() const {
+    return state_->pages_id;
+}
+
+std::array<uint64_t, 2> TextureStore::clut_id(uint64_t tex0) const {
+    const State &s = *state_;
+    const uint32_t psm = field(tex0, 20, 6);
+    if (!is_palette(psm)) {
+        return {0, 0};
+    }
+    if (has_256_entries(psm)) {
+        return {s.clut_version, 0};
+    }
+    const uint32_t row = clut_halfword(tex0, 0) / 16;
+    return {s.clut_rows[row], field(tex0, 51, 4) == 0 ? s.clut_rows[row + 16] : 0};
 }
 
 ClutColours TextureStore::clut_colours(uint64_t tex0, uint64_t texa) const {
@@ -1429,7 +1564,7 @@ void TextureStore::set_clut_state(const ClutState &c) {
     for (size_t i = 0; i < 512; i++) {
         s.clut_unloaded[i] = c.unloaded[i] != 0;
     }
-    s.clut_version++;
+    s.name_mirror();
     s.clut_cbp = c.cbp;
 }
 
@@ -1439,6 +1574,9 @@ void TextureStore::forget() {
     fresh->limits = old.limits;
     fresh->counts = old.counts; // (the counts go on: --stats's)
     fresh->next_chunk = old.next_chunk; // (a chunk's id is never used again, so a read's signature can't match a new chunk)
+    fresh->pages_id = old.pages_id + 1; // (nor a name)
+    fresh->clut_ids = old.clut_ids;
+    fresh->name_mirror();
     // (a watch goes on: every block is the empty store's now, so nothing read before it is what it reads)
     fresh->watching = old.watching;
     fresh->read_now = old.read_now;
