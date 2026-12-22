@@ -59,7 +59,9 @@
 #include "port/mod_link_request.hpp"
 
 extern "C" {
+#include "port/automap.h"
 #include "port/controls.h"
+#include "port/game_options.h"
 #include "port/menu_sounds.h"
 #include "port/platform.h"
 #include "port/player_ui.h"
@@ -165,6 +167,7 @@ struct Menu {
     bool in_setup = false;     // the setup shows, in place of the settings
     bool setup_wanted = false; // Run setup again was chosen: the setup opens once the press is done
     bool close_wanted = false; // a row asked the menu to close (Report an Issue): it closes once the press is done
+    const char *open_wanted = nullptr; // the game asked for the menu, on the tab of this id (port_player_ui_open_at)
     bool hud_edit_wanted = false; // Edit HUD Layout was chosen: the menu closes and the editor opens once it is done
     // the HUD layout editor (PLAN 7.13): its own document over the menu's, shown while the game is held for it
     ui::HudEditor hud_editor;
@@ -967,6 +970,24 @@ void show_hint(uint64_t ms) {
 }
 
 // The hint's keys, for the input in use: F1, or the controller's L3 + R3 as its family's pictures
+// Escape opens the menu in play, as in other PC games, and stays the game's Back in its menus. Not when the player gave
+// Escape something else to do, nor when it is the only key of the game's own menu (Circle's: Tab too, unless changed),
+// which would then have none
+bool escape_ours() {
+    const int escape = BINDING_KEY | SDL_SCANCODE_ESCAPE;
+    bool menu_key = false; // the game's menu has another key or mouse button
+    for (int slot = 0; slot < BINDING_PAD_SLOT; slot++) {
+        for (int action = 0; action < ACTION_COUNT; action++) {
+            int binding = port_controls_binding(action, slot);
+            if (action != ACTION_CIRCLE && binding == escape) {
+                return false;
+            }
+            menu_key |= action == ACTION_CIRCLE && binding != escape && binding != BINDING_NONE;
+        }
+    }
+    return menu_key;
+}
+
 std::string hint_rml() {
     std::string out;
     if (menu.device == Device::pad) {
@@ -974,7 +995,7 @@ std::string hint_rml() {
         out += "<plus>+</plus>";
         out += ui::pad_glyph_rml(menu.pad_family, ui::PadButton::right_stick);
     } else {
-        out += key_rml("F1");
+        out += escape_ours() ? key_rml("Escape") : key_rml("F1");
     }
     return out + "<what>Settings</what>";
 }
@@ -1126,6 +1147,20 @@ void take_mod_link() {
     }
 }
 
+// The game's own System Config, or its title's Options, was chosen: the menu opens on that tab
+void take_open_wanted() {
+    const char *id = menu.open_wanted;
+    menu.open_wanted = nullptr;
+    int tab = id != nullptr && menu.ready && !menu.open ? menu.rows.tab_of(id) : -1;
+    if (tab < 0) {
+        return;
+    }
+    menu.model.open_at(tab);
+    menu.model.take_cue();
+    menu.scroll_wanted = true;
+    toggle_open(true); // (with its sound, on the tab just shown)
+}
+
 void quit() {
     if (!menu.ready) {
         return;
@@ -1222,6 +1257,12 @@ extern "C" int port_player_ui_event(const void *sdl_event) {
             menu.device = Device::keyboard;
             toggle_open(!menu.open);
         }
+        return 1;
+    }
+    if (event.type == SDL_EVENT_KEY_DOWN && event.key.scancode == SDL_SCANCODE_ESCAPE && !event.key.repeat &&
+        !menu.open && !port_automap_full_open() && port_game_escape_opens() && escape_ours()) {
+        menu.device = Device::keyboard;
+        toggle_open(true); // (Escape again closes it: MenuInput::back)
         return 1;
     }
     if (pad_chord(event)) {
@@ -1416,6 +1457,11 @@ extern "C" void port_player_ui_close(void) {
     menu.close_wanted = menu.ready && menu.open; // (once the press that chose it is done, as Run setup again)
 }
 
+extern "C" int port_player_ui_open_at(const char *tab_id) {
+    menu.open_wanted = menu.ready ? tab_id : nullptr; // (at the next vblank, between the game's frames)
+    return menu.ready;
+}
+
 extern "C" void port_player_ui_hud_edit(void) {
     menu.hud_edit_wanted = menu.ready; // (once the press that chose it is done: press, PointerEvents)
 }
@@ -1463,6 +1509,7 @@ extern "C" int port_player_ui_setup_open(void) {
 extern "C" void port_player_ui_vblank(void) {
     poll_mods(); // (each vblank on the menus' thread, before its picture is drawn, whichever thread shows pictures)
     take_mod_link();
+    take_open_wanted();
 }
 
 extern "C" void port_player_ui_draw(int width, int height) {

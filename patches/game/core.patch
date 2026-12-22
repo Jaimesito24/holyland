@@ -894,20 +894,21 @@ index a865b608d3deba4297c0ebe4440d53c66f45be2f..45d537fddca1082bf211ca65d5a1e550
  /* the 0x20 bytes in front of a strip's points as the four words PoolPartFile_Expand copies them as */
  typedef union {
 diff --git a/src/game/core/game_loop.c b/src/game/core/game_loop.c
-index 4e157dccb6c9fafec8f4f098024e3983189adf2e..3c8a0f0f01092c8ebdd76924648f8c9a81e78ba2 100644
+index 4e157dccb6c9fafec8f4f098024e3983189adf2e..eef8e7cdedb6ec342fa2780723ae63ad4f7ccdd1 100644
 --- a/src/game/core/game_loop.c
 +++ b/src/game/core/game_loop.c
-@@ -9,6 +9,9 @@
+@@ -9,6 +9,10 @@
  #include "ui/splash.h"
  #include "effect/effect.h"
  #include "core/game.h"
 +#include "port/cinematic.h" /* PC: the cinematic camera */
 +#include "port/twin_stick.h" /* PC: twin-stick controls */
 +#include "port/hud_fade.h" /* PC: the HUD's fade when idle */
++#include "port/game_options.h" /* PC: the game's options in the player menu */
  #include "input/pad.h"
  #include "entity/entity_world.h"
  #include "ui/hud.h"
-@@ -20,6 +23,12 @@
+@@ -20,6 +24,12 @@
  #include "player/magic_ladder.h"
  #include "ui/menu_screens.h"
  #include "gfx/packet.h"
@@ -920,7 +921,7 @@ index 4e157dccb6c9fafec8f4f098024e3983189adf2e..3c8a0f0f01092c8ebdd76924648f8c9a
  
  void Game_ResetProgress(void);
  void Player_ResetForNewGame(void);
-@@ -63,9 +72,11 @@ void Sound_Update(void);
+@@ -63,9 +73,11 @@ void Sound_Update(void);
  void Game_StepFade(void);
  void GameLoop_UpdateCamera(void);
  void GameLoop_SetCameraMatrices(int, int);
@@ -933,7 +934,7 @@ index 4e157dccb6c9fafec8f4f098024e3983189adf2e..3c8a0f0f01092c8ebdd76924648f8c9a
  void MapItem_UpdatePickup(void);
  void Map_RunFreeCamera(void);
  void GameLoop_OpenRequestedMenu(void);
-@@ -74,7 +85,6 @@ void GameLoop_UpdatePause(void);
+@@ -74,7 +86,6 @@ void GameLoop_UpdatePause(void);
  void Input_StopRumble(void);
  void Sound_SetBgmVolume(int);
  void Sound_SetBankVolumes(int);
@@ -941,7 +942,7 @@ index 4e157dccb6c9fafec8f4f098024e3983189adf2e..3c8a0f0f01092c8ebdd76924648f8c9a
  int Sound_BgmLoadCanYield(void);
  void File_CloseAll(void);
  void Wobble_AdvanceSines(void);
-@@ -102,33 +112,21 @@ void Game_BlendScreenOffsetDown(void);
+@@ -102,33 +113,21 @@ void Game_BlendScreenOffsetDown(void);
  void Game_BlendScreenOffsetUpDown(void);
  void Game_BlendPreviousFrame(int);
  void Game_ShiftScreenByViewTurn(void);
@@ -978,7 +979,7 @@ index 4e157dccb6c9fafec8f4f098024e3983189adf2e..3c8a0f0f01092c8ebdd76924648f8c9a
  int Sound_LoadBgm(int, int);
  void MapLoad_RequestHold(void);
  int MapLoad_IsHeld(void);
-@@ -145,7 +143,6 @@ void MapViewer_Run(void);
+@@ -145,7 +144,6 @@ void MapViewer_Run(void);
  void File_Lock(void);
  void MapLoad_Release(void);
  void GameLoop_ClearBothBuffers(void);
@@ -986,7 +987,7 @@ index 4e157dccb6c9fafec8f4f098024e3983189adf2e..3c8a0f0f01092c8ebdd76924648f8c9a
  void Packet_BeginGsRegisters(void);
  void Packet_AddGsRegister(int, s64);
  void Packet_EndGsRegisters(void);
-@@ -153,20 +150,46 @@ void GsDraw_QueueTexturedSprite(void *);
+@@ -153,20 +151,46 @@ void GsDraw_QueueTexturedSprite(void *);
  void PlayTime_Update(void);
  void Input_PauseRumble(void);
  void Input_ResumeRumble(void);
@@ -1037,7 +1038,7 @@ index 4e157dccb6c9fafec8f4f098024e3983189adf2e..3c8a0f0f01092c8ebdd76924648f8c9a
  extern MapDrawStateOverlays map_draw_state;
  extern int message_dim_alpha;
  extern int current_map_slot;
-@@ -185,8 +208,24 @@ extern PlayerItemDef weapon_defs[];
+@@ -185,8 +209,24 @@ extern PlayerItemDef weapon_defs[];
  extern int context1_buffer_half;
  extern int context2_buffer_half;
  extern u16 pause_button;
@@ -1062,7 +1063,15 @@ index 4e157dccb6c9fafec8f4f098024e3983189adf2e..3c8a0f0f01092c8ebdd76924648f8c9a
  /* Resets every game system for a new session; a loaded save is then applied on top. */
  void GameLoop_ResetSystems(int arg) {
      Game_ResetProgress();
-@@ -237,6 +276,7 @@ void GameLoop_Run(int arg) {
+@@ -212,6 +252,7 @@ void GameLoop_ResetSystems(int arg) {
+     if (save_loaded != 0) {
+         Game_CheckSaveImage();
+         Game_ReadSaveImage();
++        port_game_options_loaded(); /* PC: the options chosen in the player menu hold for every save */
+     }
+     Player_ResetGauges();
+     Player_LoadArmModels();
+@@ -237,6 +278,7 @@ void GameLoop_Run(int arg) {
          save_loaded = 0;
          PlayTime_Resume(save_play_time[0]);
          Game_StartFadeIn(0, 0, 0, 0x1E);
@@ -1070,7 +1079,7 @@ index 4e157dccb6c9fafec8f4f098024e3983189adf2e..3c8a0f0f01092c8ebdd76924648f8c9a
      }
      map_load_state.flags.raw |= 1;
      Packet_SwapBuffers();
-@@ -250,11 +290,16 @@ void GameLoop_Run(int arg) {
+@@ -250,11 +292,16 @@ void GameLoop_Run(int arg) {
          Timer_Restart();
          if (!(game_status.bit12 && game_status.bit13)) {
              Packet_SendChain();
@@ -1087,7 +1096,7 @@ index 4e157dccb6c9fafec8f4f098024e3983189adf2e..3c8a0f0f01092c8ebdd76924648f8c9a
          }
          if (game_status.bit12 && !game_status.bit13) {
              if (pad_state[1] & PAD_START) {
-@@ -271,6 +316,7 @@ void GameLoop_Run(int arg) {
+@@ -271,6 +318,7 @@ void GameLoop_Run(int arg) {
          Interact_FindTarget();
          MapLoad_Update();
          Player_UpdateArmModels();
@@ -1095,7 +1104,7 @@ index 4e157dccb6c9fafec8f4f098024e3983189adf2e..3c8a0f0f01092c8ebdd76924648f8c9a
          func_00112BD0();
          MapObject_UpdateAll();
          Entity_UpdatePool();
-@@ -290,6 +336,7 @@ void GameLoop_Run(int arg) {
+@@ -290,6 +338,7 @@ void GameLoop_Run(int arg) {
          Splash_Update();
          ItemEffect_Update();
          GameLoop_UpdateCamera();
@@ -1103,7 +1112,7 @@ index 4e157dccb6c9fafec8f4f098024e3983189adf2e..3c8a0f0f01092c8ebdd76924648f8c9a
          GameLoop_SetCameraMatrices(0, 0);
          GsDraw_QueueVu1Matrix(world_screen_matrix);
          WeaponTrail_Update();
-@@ -302,11 +349,13 @@ void GameLoop_Run(int arg) {
+@@ -302,11 +351,13 @@ void GameLoop_Run(int arg) {
          GameLoop_OpenRequestedMenu();
          MapChange_RunToEnd();
          GameLoop_UpdatePause();
@@ -1121,7 +1130,7 @@ index 4e157dccb6c9fafec8f4f098024e3983189adf2e..3c8a0f0f01092c8ebdd76924648f8c9a
      Input_StopRumble();
      Message_CloseBox();
      Message_ClearNotices();
-@@ -330,15 +379,48 @@ void GameLoop_Run(int arg) {
+@@ -330,15 +381,48 @@ void GameLoop_Run(int arg) {
      Packet_WaitForSend();
  }
  
@@ -1171,7 +1180,7 @@ index 4e157dccb6c9fafec8f4f098024e3983189adf2e..3c8a0f0f01092c8ebdd76924648f8c9a
      Wobble_AdvanceSines();
      func_001095D0();
      GsDraw_ResetDrawTarget();
-@@ -351,6 +433,7 @@ int GameLoop_DrawFrame(int arg) {
+@@ -351,6 +435,7 @@ int GameLoop_DrawFrame(int arg) {
          MapObject_DrawAll(0, 0, 0);
          Entity_DrawPoolModels();
          Entity_DrawAll(0);
@@ -1179,7 +1188,7 @@ index 4e157dccb6c9fafec8f4f098024e3983189adf2e..3c8a0f0f01092c8ebdd76924648f8c9a
          MapItem_DrawAll(0);
          ItemEffect_Draw();
          Gold_Draw(0);
-@@ -393,6 +476,7 @@ int GameLoop_DrawFrame(int arg) {
+@@ -393,6 +478,7 @@ int GameLoop_DrawFrame(int arg) {
          MapObject_DrawAll(0, 0, 0);
          Entity_DrawPoolModels();
          Entity_DrawAll(0);
@@ -1187,7 +1196,7 @@ index 4e157dccb6c9fafec8f4f098024e3983189adf2e..3c8a0f0f01092c8ebdd76924648f8c9a
          MapItem_DrawAll(0);
          ItemEffect_Draw();
          Gold_Draw(0);
-@@ -439,6 +523,7 @@ int GameLoop_DrawFrame(int arg) {
+@@ -439,6 +525,7 @@ int GameLoop_DrawFrame(int arg) {
          MapObject_DrawAll(0, 0, 0);
          Entity_DrawPoolModels();
          Entity_DrawAll(0);
@@ -1195,7 +1204,7 @@ index 4e157dccb6c9fafec8f4f098024e3983189adf2e..3c8a0f0f01092c8ebdd76924648f8c9a
          MapItem_DrawAll(0);
          Gold_Draw(0);
          ModelTexture_ResetSlots();
-@@ -457,6 +542,9 @@ int GameLoop_DrawFrame(int arg) {
+@@ -457,6 +544,9 @@ int GameLoop_DrawFrame(int arg) {
      }
      GameLoop_SetCameraMatrices(0, 0);
      GsDraw_QueueVu1Matrix(world_screen_matrix);
@@ -1205,7 +1214,7 @@ index 4e157dccb6c9fafec8f4f098024e3983189adf2e..3c8a0f0f01092c8ebdd76924648f8c9a
      if ((s32)(player_state.status_bits >> 39) & 1) {
          GsDraw_CopyFrame(0x2BC0);
          tinted = TRUE;
-@@ -473,24 +561,36 @@ int GameLoop_DrawFrame(int arg) {
+@@ -473,24 +563,36 @@ int GameLoop_DrawFrame(int arg) {
      }
      Player_DrawScreenFade();
      if (map_draw_state.bit44) {
@@ -1248,7 +1257,7 @@ index 4e157dccb6c9fafec8f4f098024e3983189adf2e..3c8a0f0f01092c8ebdd76924648f8c9a
          Game_ShiftScreenByViewTurn();
      }
      GsDraw_ClearDepth();
-@@ -498,20 +598,33 @@ int GameLoop_DrawFrame(int arg) {
+@@ -498,20 +600,33 @@ int GameLoop_DrawFrame(int arg) {
          Effect_UploadTextures();
      }
      DrawList_Draw(3, 0);
@@ -1287,7 +1296,7 @@ index 4e157dccb6c9fafec8f4f098024e3983189adf2e..3c8a0f0f01092c8ebdd76924648f8c9a
      }
      Game_DrawFade();
      Splash_Draw();
-@@ -529,14 +642,24 @@ int GameLoop_DrawFrame(int arg) {
+@@ -529,14 +644,24 @@ int GameLoop_DrawFrame(int arg) {
          }
      }
      if (message_dim_alpha != 0) {
@@ -1315,7 +1324,7 @@ index 4e157dccb6c9fafec8f4f098024e3983189adf2e..3c8a0f0f01092c8ebdd76924648f8c9a
      func_001095D8();
  }
  
-@@ -656,14 +779,24 @@ void GameLoop_SetCameraMatrices(int projection, int mode) {
+@@ -656,14 +781,24 @@ void GameLoop_SetCameraMatrices(int projection, int mode) {
      f32 other[16];
      f32 translation[4];
      f32 angle;
@@ -1343,7 +1352,7 @@ index 4e157dccb6c9fafec8f4f098024e3983189adf2e..3c8a0f0f01092c8ebdd76924648f8c9a
          break;
      }
      translation[0] = -camera_state.position[0];
-@@ -703,6 +836,7 @@ void GameLoop_SetCameraMatrices(int projection, int mode) {
+@@ -703,6 +838,7 @@ void GameLoop_SetCameraMatrices(int projection, int mode) {
          sceVu0MulMatrix(world_screen_matrix, view_screen_matrix, local);
          break;
      }
@@ -1351,7 +1360,7 @@ index 4e157dccb6c9fafec8f4f098024e3983189adf2e..3c8a0f0f01092c8ebdd76924648f8c9a
  }
  
  /* Runs the queued sound loads, one at a time. */
-@@ -729,7 +863,7 @@ void GameLoop_RunSoundLoads(void) {
+@@ -729,7 +865,7 @@ void GameLoop_RunSoundLoads(void) {
      }
      switch (sound_load_queue.step) {
      case 1:
@@ -1360,7 +1369,7 @@ index 4e157dccb6c9fafec8f4f098024e3983189adf2e..3c8a0f0f01092c8ebdd76924648f8c9a
          if (sound_load_queue.map_bank_load_pending == 0) {
              sound_load_queue.pending_map_slot = NULL;
              sound_load_queue.step = 0;
-@@ -1043,6 +1177,7 @@ void GameLoop_UpdatePause(void) {
+@@ -1043,6 +1179,7 @@ void GameLoop_UpdatePause(void) {
              while (sceGsSyncV(0) != 1) {
              }
              Input_Update();

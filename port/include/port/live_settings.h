@@ -22,6 +22,16 @@ typedef enum {
     PORT_LIVE_GLYPHS,            /* GSN_GLYPHS_*: the controller's buttons the menus show */
     PORT_LIVE_GAME_SPEED,        /* the whole game's clock, 1x to 2x in quarters (1.25: a quarter faster) */
     PORT_LIVE_ARACHNOPHOBIA,     /* 0 or 1: the spiders drawn without legs, white, smiling and silent */
+    /* the game's own options (PORT_OPTION_*, port/include/port/game_options.h) */
+    PORT_LIVE_MUSIC_VOLUME,
+    PORT_LIVE_SOUND_VOLUME,
+    PORT_LIVE_STEREO,
+    PORT_LIVE_BRIGHTNESS,
+    PORT_LIVE_HEAD_BOB,
+    PORT_LIVE_VIBRATION,
+    PORT_LIVE_BARS,
+    PORT_LIVE_MENU_BACKGROUND,
+    PORT_LIVE_GAME_ASK,          /* PORT_ASK_*: the player menu's Load Game (1) or Quit (2) */
     PORT_LIVE_COUNT
 } PortLiveSetting;
 

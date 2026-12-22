@@ -33,19 +33,20 @@ index 19a0849cff5caa66c35a874b66837e6edf51cbd3..e08d71208b309dbd90d96fe0423a038f
  #ifndef NULL
  #define NULL ((void *)0)
 diff --git a/src/game/main.c b/src/game/main.c
-index 3f0568a1aceb94838d92be7376359d6377be4c3a..31e681e951171d941593a2d78feb7a51b461e134 100644
+index 3f0568a1aceb94838d92be7376359d6377be4c3a..1addf473cb458a80ab090b8f3954d9b97c332b44 100644
 --- a/src/game/main.c
 +++ b/src/game/main.c
-@@ -6,6 +6,8 @@
+@@ -6,6 +6,9 @@
  #include "ui/title.h"
  #include "ui/menu_screens.h"
  #include "core/timer.h"
 +#include <stdlib.h>
 +#include <libgraph.h>
++#include "port/game_options.h" /* PC: the brightness chosen for a new game */
  
  extern GameStatus game_status;
  extern PlayerState player_state;
-@@ -15,7 +17,6 @@ extern u32 frame_counter;          /* the frame counter */
+@@ -15,7 +18,6 @@ extern u32 frame_counter;          /* the frame counter */
  
  void System_Init(void);
  void Display_Init(void);
@@ -53,7 +54,7 @@ index 3f0568a1aceb94838d92be7376359d6377be4c3a..31e681e951171d941593a2d78feb7a51
  void Vram_Clear(int, int);
  int SoundDriver_Init(void);
  void SoundDriver_ReleaseAll(void);
-@@ -37,7 +38,6 @@ void Packet_Init(void);
+@@ -37,7 +39,6 @@ void Packet_Init(void);
  void Wobble_ResetOscillators(void);
  void Game_ProjectHazeLayers(void);
  int Timer_GetTicks(void);
@@ -61,3 +62,11 @@ index 3f0568a1aceb94838d92be7376359d6377be4c3a..31e681e951171d941593a2d78feb7a51
  int TitleMenu_Run(void);
  void Movie_PlayOpening(void);
  void GameLoop_ResetSystems(int);
+@@ -86,6 +87,7 @@ int main(void) {
+             Vram_Clear(0, 0x4000);
+             if (TitleMenu_Run() == 0) {
+                 Menu_Run(5);
++                port_game_options_brightness_answered(); /* PC */
+                 Movie_PlayOpening();
+             }
+             sceGsSyncV(0);

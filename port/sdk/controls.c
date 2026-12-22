@@ -8,7 +8,8 @@
        arrows        the d-pad: walk and turn, move the menus' cursor
        I J K L       the right stick: turn and look
        Space         square (attack)                 F          cross (use, talk, confirm)
-       Q             triangle (magic)                Escape, Tab  circle (the menu, back)
+       Q             triangle (magic)                Tab, Escape  circle (the menu, back; in play
+                                                               Escape opens the player menu: port/ui/player_ui.cpp)
        Z / C         L1 / R1 (side steps, a menu's pages)
        Page Down / Up  L2 / R2 (look down / up)      Enter      start (pause)
        Backspace     select (the shortcut)           Left Shift  run (held)
@@ -112,18 +113,18 @@ static const struct {
     [ACTION_DOWN] = {"down", OWN_WORD("D-pad down"), 0x0040},
     [ACTION_LEFT] = {"left", OWN_WORD("D-pad left"), 0x0080},
     [ACTION_RIGHT] = {"right", OWN_WORD("D-pad right"), 0x0020},
-    [ACTION_CROSS] = {"cross", OWN_WORD("Cross"), 0x4000},
-    [ACTION_CIRCLE] = {"circle", OWN_WORD("Circle"), 0x2000},
-    [ACTION_SQUARE] = {"square", OWN_WORD("Square"), 0x8000},
-    [ACTION_TRIANGLE] = {"triangle", OWN_WORD("Triangle"), 0x1000},
-    [ACTION_L1] = {"l1", OWN_WORD("L1"), 0x0400},
-    [ACTION_R1] = {"r1", OWN_WORD("R1"), 0x0800},
-    [ACTION_L2] = {"l2", OWN_WORD("L2"), 0x0100},
-    [ACTION_R2] = {"r2", OWN_WORD("R2"), 0x0200},
+    [ACTION_CROSS] = {"cross", OWN_WORD("Cross (use, confirm)"), 0x4000},
+    [ACTION_CIRCLE] = {"circle", OWN_WORD("Circle (menu, back)"), 0x2000},
+    [ACTION_SQUARE] = {"square", OWN_WORD("Square (attack)"), 0x8000},
+    [ACTION_TRIANGLE] = {"triangle", OWN_WORD("Triangle (magic)"), 0x1000},
+    [ACTION_L1] = {"l1", OWN_WORD("L1 (step left)"), 0x0400},
+    [ACTION_R1] = {"r1", OWN_WORD("R1 (step right)"), 0x0800},
+    [ACTION_L2] = {"l2", OWN_WORD("L2 (look down)"), 0x0100},
+    [ACTION_R2] = {"r2", OWN_WORD("R2 (look up)"), 0x0200},
     [ACTION_L3] = {"l3", OWN_WORD("L3 (left stick press)"), 0x0002},
     [ACTION_R3] = {"r3", OWN_WORD("R3 (right stick press)"), 0x0004},
-    [ACTION_START] = {"start", OWN_WORD("Start"), 0x0008},
-    [ACTION_SELECT] = {"select", OWN_WORD("Select"), 0x0001},
+    [ACTION_START] = {"start", OWN_WORD("Start (pause)"), 0x0008},
+    [ACTION_SELECT] = {"select", OWN_WORD("Select (shortcut)"), 0x0001},
     [ACTION_LEFT_STICK_UP] = {"left_stick_up", OWN_WORD("Walk forward"), 0},
     [ACTION_LEFT_STICK_DOWN] = {"left_stick_down", OWN_WORD("Walk back"), 0},
     [ACTION_LEFT_STICK_LEFT] = {"left_stick_left", OWN_WORD("Step left"), 0},

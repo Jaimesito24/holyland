@@ -37,6 +37,9 @@ int port_player_ui_visible(void);
    nintendo or keyboard: the prompts as if that was used last); "setup-<page>[:keys]" the setup on that page
    (port/ui/setup_pages.cpp's ids); or closes either (NULL). 0 when there is no such tab or page. */
 int port_player_ui_show(const char *tab_id);
+/* (the game's thread: the game's System Config, and its title's Options, port/include/port/game_options.h) opens the
+   menu on the tab of that id at the next vblank. 0 when there is no menu */
+int port_player_ui_open_at(const char *tab_id);
 /* (the menu's Run setup again row) the first-start setup (port/ui/setup_model.hpp), in place of the menu */
 void port_player_ui_run_setup(void);
 /* (a row that hands the screen back: Report an Issue) the menu closes once the press that chose the row is done */
@@ -81,6 +84,10 @@ static inline int port_player_ui_visible(void) {
     return 0;
 }
 static inline int port_player_ui_show(const char *tab_id) {
+    (void)tab_id;
+    return 0;
+}
+static inline int port_player_ui_open_at(const char *tab_id) {
     (void)tab_id;
     return 0;
 }

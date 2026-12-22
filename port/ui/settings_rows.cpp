@@ -3,6 +3,7 @@
 #include "settings_rows.hpp"
 
 #include "disc_choice.hpp"
+#include "game_option_rows.hpp"
 
 #include <algorithm>
 #include <array>
@@ -55,6 +56,9 @@ void changed() {
 }
 
 const Choice on_off[] = {{"Off", 0}, {"On", 1}};
+// (the game's own options, game_option_rows.hpp)
+const Choice sound_outputs[] = {{"Stereo", 1}, {"Mono", 0}};
+const Choice menu_backgrounds[] = {{"Game Screen", 0}, {"Wall", 1}, {"Symbol", 2}};
 
 // ---- Display --------------------------------------------------------------------------------------------------------
 int get_fullscreen() {
@@ -556,6 +560,10 @@ const SettingRow display_rows[] = {
      "no black bars.",
      RowKind::choice, widescreen_shapes, {}, get_widescreen, set_widescreen, nullptr, nullptr, nullptr, nullptr,
      widescreen_overridden},
+    {"Brightness",
+     "The game's own brightness. With Pause While Open on (General), the change shows once this menu closes.",
+     RowKind::number, {}, game_brightness_range, get_game_option<PORT_OPTION_BRIGHTNESS>,
+     set_game_option<PORT_OPTION_BRIGHTNESS>, nullptr, describe_game_brightness},
     {"HUD Area",
      "Where the health and magic bars, quick slots, minimap and FPS counter sit in widescreen: at the screen's edges, "
      "or nearer the middle on a very wide screen. 4:3 keeps them beside the menus.",
@@ -1175,6 +1183,8 @@ const SettingRow controls_rows[] = {
     {"Trigger Press Point", "How far LT and RT are pulled before they press. Lower presses sooner.", RowKind::number,
      {}, {PORT_TRIGGER_PRESS_MIN, PORT_TRIGGER_PRESS_MAX, 5}, get_trigger_press, set_trigger_press, nullptr,
      describe_trigger_press},
+    {"Vibration", "The controller shakes with hits, quakes and heavy creatures.", RowKind::toggle, on_off,
+     {}, get_game_option<PORT_OPTION_VIBRATION>, set_game_option<PORT_OPTION_VIBRATION>},
     {"Mouse", "", RowKind::heading},
     {"Mouse Sensitivity", "", RowKind::number, {}, {25, 400, 5}, get_sensitivity, set_sensitivity, nullptr,
      describe_sensitivity},
@@ -1213,11 +1223,15 @@ const BindingGroup binding_groups[] = {
 };
 
 const auto binding_rows = [] {
-    std::array<SettingRow, 1 + std::size(binding_groups) + ACTION_COUNT> rows = {};
+    std::array<SettingRow, 2 + std::size(binding_groups) + ACTION_COUNT> rows = {};
     size_t at = 0;
     rows[at++] = {"Reset to defaults", "Every key and button back to its default, and the mouse settings too.",
                   RowKind::action,
                   {}, {}, nullptr, nullptr, reset_bindings};
+    rows[at++] = {"Original PS2 Buttons",
+                  "In this save the PS2 buttons do other things than their names in this list say: they were changed on "
+                  "the game's old button screen. This puts them back.",
+                  RowKind::action, {}, {}, nullptr, nullptr, reset_game_buttons, nullptr, game_buttons_changed};
     size_t group = 0;
     for (int action = 0; action < ACTION_COUNT; action++) {
         if (group < std::size(binding_groups) && binding_groups[group].first_action == action) {
@@ -1907,6 +1921,8 @@ const SettingRow gameplay_rows[] = {
      game_speed_overridden},
     {"Camera Jolt on Hit", "Heavy hits jolt the camera down. Flash, rumble and knockback still apply when off.",
      RowKind::toggle, on_off, {}, get_jolt, set_jolt, nullptr, nullptr, nullptr, nullptr, jolt_overridden},
+    {"Head Bob", "The view rises and falls with your steps.", RowKind::toggle, on_off, {},
+     get_game_option<PORT_OPTION_HEAD_BOB>, set_game_option<PORT_OPTION_HEAD_BOB>},
     {"Auto-Loot Gold", "Picks up gold from defeated enemies automatically.", RowKind::toggle, on_off, {},
      get_auto_loot_gold, set_auto_loot_gold, nullptr, nullptr, nullptr, nullptr, auto_loot_gold_overridden},
     {"Detailed Notices", "Notices say what changed: the magic learned, the level reached, the weapon and magic levels, "
@@ -1968,12 +1984,17 @@ const SettingRow interface_rows[] = {
      RowKind::action, {}, {}, nullptr, nullptr, edit_hud},
     {"Reset HUD Layout", "Puts every piece of the HUD back in its own place.", RowKind::action, {}, {}, nullptr, nullptr,
      reset_hud, nullptr, nullptr, hud_moved},
+    {"Health and Magic Bars", "Off also hides the quick slots and the enemy health bar.", RowKind::toggle, on_off, {},
+     get_game_option<PORT_OPTION_BARS>, set_game_option<PORT_OPTION_BARS>},
     {"Fade When Idle",
      "The health and magic bars, quick slots, minimap and ailment timers fade after a few seconds without attacking, "
      "casting or using an item, and come back when you do, or when you are hurt or healed.\nDim: to a quarter. "
      "Hide: completely.",
      RowKind::choice, hud_fades, {}, get_hud_fade, set_hud_fade},
     {"Menus", "", RowKind::heading},
+    {"Menu Background", "What the game's own menus show behind their words.",
+     RowKind::choice, menu_backgrounds, {}, get_game_option<PORT_OPTION_MENU_BACKGROUND>,
+     set_game_option<PORT_OPTION_MENU_BACKGROUND>},
     {"Item Categories", "The menu's Item screen lists categories first (Consumables, Maps, and so on), then the "
      "chosen category's items.", RowKind::toggle, on_off, {}, get_item_categories, set_item_categories},
     {"Mark Equipped Items", "Shops and the blacksmith show (E) after the items you have equipped.", RowKind::toggle,
@@ -2022,6 +2043,12 @@ bool language_overridden() {
 }
 
 const SettingRow general_rows[] = {
+    {"Game", "", RowKind::heading, {}, {}, nullptr, nullptr, nullptr, nullptr, game_playing},
+    {"Load Game",
+     "The three saves made at save points. Play since your last save is lost once you load one. Quick saves are below.",
+     RowKind::action, {}, {}, nullptr, nullptr, load_game, nullptr, game_playing, nullptr, nullptr, game_ask_note},
+    {"Quit to Title Screen", "Leaves this game. Play since your last save is lost.", RowKind::action, {}, {}, nullptr,
+     nullptr, quit_game, nullptr, game_playing, nullptr, nullptr, quit_note},
     // (on every disc: every release's languages, those of discs not added dimmed, so that a player learns another disc
     // plays in another language)
     {"Language", "", RowKind::heading},
@@ -2047,8 +2074,14 @@ const SettingRow general_rows[] = {
     {"Audio", "", RowKind::heading},
     {"Volume", "", RowKind::number, {}, {0, 100, 5}, get_volume, set_volume, nullptr, describe_percent},
     {"Mute", "", RowKind::toggle, on_off, {}, get_mute, set_mute},
+    {"Music Volume", "", RowKind::number, {}, game_volume_range, get_game_option<PORT_OPTION_MUSIC>,
+     set_game_option<PORT_OPTION_MUSIC>, nullptr, describe_game_volume},
+    {"Sound Effects Volume", "", RowKind::number, {}, game_volume_range, get_game_option<PORT_OPTION_SOUND>,
+     set_game_option<PORT_OPTION_SOUND>, nullptr, describe_game_volume},
     {"Voice Volume", "How loud characters with a recorded voice speak.", RowKind::number, {}, {0, 100, 5},
      get_voice_volume, set_voice_volume, nullptr, describe_percent},
+    {"Sound Output", "", RowKind::choice, sound_outputs, {}, get_game_option<PORT_OPTION_STEREO>,
+     set_game_option<PORT_OPTION_STEREO>},
     {"Quick Save", "", RowKind::heading},
     {"Quick Save Slot",
      "The slot F2 and F4 use (unless changed). Quick saves are the game's own save, taken where you stand, and load in "

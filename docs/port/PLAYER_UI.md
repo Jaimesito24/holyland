@@ -57,6 +57,19 @@ is not borrowed.
   connected later. Opening the menu hides it for the rest of the run; the next start shows it again.
   Not under a pad script (`--input`), so test runs' pictures are as they were. It is the menu's document with
   `body.closed`: only `#hint` shows, written by `hint_rml()` in `player_ui.cpp`.
+- **Escape** (2026-12-22): in play, with the player in control, and on the title screens it opens this menu, as F1 does,
+  and closes it again. In the game's menus, messages and events it stays the game's Back; the game's own menu is Tab's
+  in play. Not when Escape is bound to something else than Circle, nor when Circle has no other key or mouse button.
+- **The game's own settings** (2026-12-22): this menu stands in for the game's System page and for the title's Options
+  and Configuration, which open it (General; Configuration on Key Bindings: `port_settings_menu_open`, then
+  `port_player_ui_open_at`, at the next vblank). What those screens set are rows here: Music and Sound Effects Volume,
+  Sound Output (General), Brightness (Display), Vibration (Controls), Head Bob (Gameplay), Health and Magic Bars, Menu
+  Background (Interface). Each is a byte of the game's option block, saved in every save; one chosen here is also kept in
+  settings.json's `game` and goes over a loaded save's, one never chosen stays as the save has it. Load Game and Quit to
+  Title Screen (General, while a game is played; Quit takes a second press) are done by the game's own menu page. A save
+  whose PS2 buttons were changed on the old button screen keeps them, and Key Bindings then has Original PS2 Buttons.
+  A new game's brightness picture stays; its answer is kept as this menu's. Without this menu the game's screens are all
+  there and nothing is kept over a save's options.
 - **Sounds**: the game's own menu sounds, the first four of its se_com bank, as King's Field IV's menus play them
   (`Sound_PlayMenu`) and at its sound volume option: the cursor's for a move, a list's highlight, a tab or a value
   that changed; Cross's for opening the menu or a list, a choice, a toggle, an action, a slot listened for (and the
@@ -165,6 +178,7 @@ build.
 | `port/include/port/menu_sounds.h`, `game/menu_sounds.c` | the game's menu sounds, played for the menu |
 | `port/ui/pad_glyphs.hpp/.cpp` | a controller's buttons as pictures: the family of an SDL controller type, each family's code points in Kenney's fonts, a binding's button: `tests/ui_pad_glyphs_test.cpp` (checks the face buttons against SDL's own labels) |
 | `port/ui/settings_rows.hpp/.cpp` | **the settings, as data**: tabs and rows; `find_setting_row` |
+| `port/ui/game_option_rows.hpp`, `port/include/port/game_options.h`, `port/platform/game_options.c`, `game/options.c` | the game's own options, Load Game and Quit: the rows' functions, the interface, what settings.json keeps, the game's side (`tests/game_options_test.c`) |
 | `port/ui/setting_row.cpp` | one row's shape, value text, stepping (the menu's and the setup's alike) |
 | `port/ui/rows_rml.hpp/.cpp` | a page's rows and the focused row's help as RML (the menu's and the setup's) |
 | `port/ui/setup_pages.hpp/.cpp` | **the first-start setup, as data**: pages, presets, what everyone gets |
@@ -238,6 +252,9 @@ picture.
     out/linux-clang/kf4 --disc <image> --input tests/newgame.pad --teleport 900:009 --invincible --no-audio \
     --saves none --frames 1400 --dump-dir /tmp/ui-shots
   ```
+- The game's own settings without a window: `KF4_SETTINGS_MENU=1` stands in for the menu (what would open it is logged,
+  `[options]`), and `KF4_SET_AT=VBLANK:NAME=VALUE` sets `music_volume`, `sound_volume`, `stereo`, `brightness`,
+  `head_bob`, `vibration`, `health_and_magic_bars`, `menu_background`, or asks with `game_ask` (1 Load Game, 2 Quit).
 - Checked on 2026-11-18: ASan + UBSan run (`out/linux-clang-asan`), with no reports from the menu, RmlUi or
   FreeType; Vulkan validation layer, with no errors from the menu's drawing.
 

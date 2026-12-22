@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "port/antialias.h"
+#include "port/game_options.h"
 #include "port/host.h"
 #include "port/platform.h"
 #include "port/settings.h"
@@ -107,6 +108,46 @@ static double set_arachnophobia(double on) {
     return port_options.arachnophobia;
 }
 
+/* the game's own options, and what the player menu asks of the game (port/include/port/game_options.h) */
+static double set_game_option(PortGameOption option, double value) {
+    port_game_option_set(option, (int)value);
+    return port_game_option(option);
+}
+static double set_music_volume(double value) {
+    return set_game_option(PORT_OPTION_MUSIC, value);
+}
+static double set_sound_volume(double value) {
+    return set_game_option(PORT_OPTION_SOUND, value);
+}
+static double set_stereo(double value) {
+    return set_game_option(PORT_OPTION_STEREO, value);
+}
+static double set_brightness(double value) {
+    return set_game_option(PORT_OPTION_BRIGHTNESS, value);
+}
+static double set_head_bob(double value) {
+    return set_game_option(PORT_OPTION_HEAD_BOB, value);
+}
+static double set_vibration(double value) {
+    return set_game_option(PORT_OPTION_VIBRATION, value);
+}
+static double set_health_and_magic_bars(double value) {
+    return set_game_option(PORT_OPTION_BARS, value);
+}
+static double set_menu_background(double value) {
+    return set_game_option(PORT_OPTION_MENU_BACKGROUND, value);
+}
+static double set_game_ask(double ask) {
+    const char *why = port_game_ask_refused();
+
+    fprintf(stderr, "[options] asked %d: %s; Escape %s\n", (int)ask, why != NULL ? why : "taken",
+            port_game_escape_opens() ? "opens the settings" : "goes back");
+    if (why == NULL) {
+        port_game_ask((PortGameAsk)(int)ask);
+    }
+    return ask;
+}
+
 typedef struct {
     const char *name;
     double (*set)(double value); /* the value that took effect, after any clamp */
@@ -126,6 +167,15 @@ static const LiveSetting live_settings[PORT_LIVE_COUNT] = {
     [PORT_LIVE_GLYPHS] = {"glyphs", set_glyphs},
     [PORT_LIVE_GAME_SPEED] = {"game_speed", set_game_speed},
     [PORT_LIVE_ARACHNOPHOBIA] = {"arachnophobia", set_arachnophobia},
+    [PORT_LIVE_MUSIC_VOLUME] = {"music_volume", set_music_volume},
+    [PORT_LIVE_SOUND_VOLUME] = {"sound_volume", set_sound_volume},
+    [PORT_LIVE_STEREO] = {"stereo", set_stereo},
+    [PORT_LIVE_BRIGHTNESS] = {"brightness", set_brightness},
+    [PORT_LIVE_HEAD_BOB] = {"head_bob", set_head_bob},
+    [PORT_LIVE_VIBRATION] = {"vibration", set_vibration},
+    [PORT_LIVE_BARS] = {"health_and_magic_bars", set_health_and_magic_bars},
+    [PORT_LIVE_MENU_BACKGROUND] = {"menu_background", set_menu_background},
+    [PORT_LIVE_GAME_ASK] = {"game_ask", set_game_ask},
 };
 
 double port_live_set(PortLiveSetting setting, double value) {

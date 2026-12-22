@@ -781,6 +781,9 @@ target_sources(game_data PRIVATE game/hands.c game/hands_cross.c game/hands_put.
 # the Recollection page scrolling a long text (game/recollection_scroll.c; ui.patch)
 target_sources(game_data PRIVATE game/recollection_scroll.c)
 target_sources(game_data PRIVATE game/menu_sounds.c)
+# the game's own options, Load and Quit in the player menu (port/include/port/game_options.h; ui.patch, core.patch)
+target_sources(game_data PRIVATE game/options.c)
+target_sources(kf4_port PRIVATE port/platform/game_options.c)
 # Smith Job Timers: the smith's Receive list with the time left (game/smith_jobs.c; ui.patch)
 target_sources(game_data PRIVATE game/smith_jobs.c)
 # the font layout of the disc's release (game/release_text.h; ui.patch)
@@ -1441,6 +1444,13 @@ if(UNIX AND NOT APPLE)
 endif()
 if(KF4_TESTS)
     add_test(NAME hud_layout COMMAND hud_layout_test)
+endif()
+
+# The game's own options as settings.json keeps them (port/platform/game_options.c)
+add_executable(game_options_test tests/game_options_test.c port/platform/game_options.c third_party/cjson/cJSON.c)
+target_include_directories(game_options_test PRIVATE port/include third_party/cjson)
+if(KF4_TESTS)
+    add_test(NAME game_options COMMAND game_options_test)
 endif()
 
 # The first-start setup (port/ui/setup_model.hpp, setup_pages.hpp): its pages, cards, presets, Cancel and Skip, on

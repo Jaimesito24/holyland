@@ -40,6 +40,7 @@
 #include "port/platform.h"
 #include "port/own_text.h"
 #include "port/automap.h"
+#include "port/game_options.h"
 #include "port/hands.h"
 #include "port/hud_layout.h"
 #include "port/mod_api.h"
@@ -683,6 +684,7 @@ void Hands_Poll(void);
 void Quick_PollGame(void) {
     int wanted = port_quick_wanted();
 
+    port_game_options_poll_play(); /* the options of the player menu, its Load Game and Quit (game/options.c) */
     Cheat_Poll(); /* the debug cheats (game/cheats.c) */
     Automap_Poll(); /* the automap mod (game/automap.c) */
     Hands_Poll(); /* the hands mod (game/hands.c) */
@@ -709,6 +711,7 @@ void Quick_PollGame(void) {
 int Quick_PollTitle(void) {
     int wanted = port_quick_wanted();
 
+    port_game_options_poll_title(); /* the options of the player menu (game/options.c) */
     port_automap_title(); /* the automap mod: the next game may be a new one (game/automap.c) */
     port_hands_title(); /* the hands mod: the same (game/hands.c) */
     port_mod_title(); /* the mods' plugins: HL_EVENT_TITLE (port/include/port/mod_api.h) */
