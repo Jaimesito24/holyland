@@ -1749,6 +1749,16 @@ void set_voice_volume(int volume) {
     port_settings_apply_audio();
     changed();
 }
+const Choice voice_filters[] = {{"Off", PORT_VOICE_FILTER_OFF}, {"Soft", PORT_VOICE_FILTER_SOFT},
+                                {"PS2", PORT_VOICE_FILTER_PS2}, {"Rough", PORT_VOICE_FILTER_ROUGH}};
+int get_voice_filter() {
+    return port_settings.voice_filter;
+}
+void set_voice_filter(int filter) {
+    port_settings.voice_filter = filter;
+    port_settings_apply_audio();
+    changed();
+}
 int get_pause() {
     return port_settings.pause_when_open != 0;
 }
@@ -2080,6 +2090,8 @@ const SettingRow general_rows[] = {
      set_game_option<PORT_OPTION_SOUND>, nullptr, describe_game_volume},
     {"Voice Volume", "How loud characters with a recorded voice speak.", RowKind::number, {}, {0, 100, 5},
      get_voice_volume, set_voice_volume, nullptr, describe_percent},
+    {"Voice Filter", "Makes recorded voices sound like the PS2's own sounds: less crisp, a little grainy. Heard from "
+     "the next line on.", RowKind::choice, voice_filters, {}, get_voice_filter, set_voice_filter},
     {"Sound Output", "", RowKind::choice, sound_outputs, {}, get_game_option<PORT_OPTION_STEREO>,
      set_game_option<PORT_OPTION_STEREO>},
     {"Quick Save", "", RowKind::heading},

@@ -39,6 +39,8 @@ void port_audio_set_volume(float gain);
    thread asks), and the player's volume for them, 0 to 1 */
 void port_voice_mix(int16_t *frames, int count);
 void port_voice_set_volume(float gain);
+/* PORT_VOICE_FILTER_ (port/settings.h), from the next page's voice on */
+void port_voice_set_filter(int filter);
 /* The lock over the SPU2, libsd and the driver, taken by the game's calls and by the audio thread */
 void port_audio_lock(void);
 void port_audio_unlock(void);

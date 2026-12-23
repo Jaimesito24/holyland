@@ -14,6 +14,16 @@ extern "C" {
 #define ASPECT_4_3 0     /* the TV's 4:3, whatever the window's shape */
 #define ASPECT_STRETCH 1 /* the whole window */
 
+/* How like the PS2's own sounds the conversations' voices sound (port/audio/voice_filter.c): as recorded, or at 22, 16
+   or 11 kHz through the SPU2's 4 bits a sample */
+enum {
+    PORT_VOICE_FILTER_OFF,
+    PORT_VOICE_FILTER_SOFT,
+    PORT_VOICE_FILTER_PS2,
+    PORT_VOICE_FILTER_ROUGH,
+    PORT_VOICE_FILTER_COUNT
+};
+
 /* --game-speed, settings.json's mods.game_speed, the player menu's Game speed and KF4_SET_AT all take and
    clamp the game's whole clock to this range, in quarters (1: the PS2's rate, 2: twice as fast) */
 #define PORT_GAME_SPEED_LOW  1.0
@@ -93,6 +103,7 @@ typedef struct {
     int volume;            /* 0 to 100 */
     int mute;
     int voice_volume;      /* the conversations' voices, 0 to 100 (port/audio/voices.c) */
+    int voice_filter;      /* how like the PS2's own sounds they sound: PORT_VOICE_FILTER_ (port/audio/voice_filter.c) */
     /* Mods */
     float game_speed;      /* the whole game's clock, this many times the host's: PORT_GAME_SPEED_LOW to
                               PORT_GAME_SPEED_HIGH, in quarters (port_options.game_speed;

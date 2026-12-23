@@ -7,7 +7,9 @@
 
    As with mods, a scripted run (--headless or --input) has none, so that its sound is the game's own, unless
    KF4_VOICES names a folder or KF4_READ_SETTINGS is set. KF4_VOICES=none: none in any run. Only where the disc plays
-   English: the recordings speak that text. */
+   English: the recordings speak that text.
+
+   The player's Voice Filter (voice_filter.c) makes them sound as the PS2's own sounds do. */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,6 +20,7 @@
 #include "port/host.h"
 #include "port/platform.h"
 #include "port/settings.h"
+#include "voice_filter.h"
 
 #ifdef KF4_HAVE_SDL
 #include <SDL3/SDL.h>
@@ -34,6 +37,7 @@ typedef struct {
 /* the page's voice, and the one before it as it fades (under port_audio_lock: the audio thread mixes them) */
 static Voice speaking, leaving;
 static volatile int32_t voice_gain = 0x10000; /* the player's Voice Volume: 0x10000 is the recording as made */
+static volatile int voice_filter = PORT_VOICE_FILTER_PS2;
 static int message, page;                     /* what the box shows (the game's thread) */
 
 /* The folder the recordings are in, NULL when this run has none */
@@ -57,9 +61,22 @@ static const char *voices_folder(void) {
     return folder[0] != '\0' ? folder : NULL;
 }
 
+/* The recording's samples through the filter, as 48 kHz stereo; no frames when there is no memory */
+static Voice filtered(const int16_t *samples, int count, int rate) {
+    Voice voice = {0};
+
+    voice.count = port_voice_filter_frames(count, rate);
+    voice.frames = SDL_malloc((size_t)voice.count * 4 + 4);
+    if (voice.frames != NULL) {
+        port_voice_filter(samples, count, rate, voice.frames);
+    }
+    return voice;
+}
+
 /* The page's recording as 48 kHz stereo; no frames when there is none */
 static Voice load_voice(void) {
-    const SDL_AudioSpec wanted = {SDL_AUDIO_S16LE, 2, VOICE_RATE};
+    const int rate = port_voice_filter_rate(voice_filter);
+    const SDL_AudioSpec wanted = {SDL_AUDIO_S16LE, rate != 0 ? 1 : 2, rate != 0 ? rate : VOICE_RATE};
     const char *folder = voices_folder();
     Voice voice = {0};
     SDL_AudioSpec spec;
@@ -83,8 +100,13 @@ static Voice load_voice(void) {
         !SDL_ConvertAudioSamples(&spec, data, (int)size, &wanted, &frames, &bytes)) {
         fprintf(stderr, "[voices] %s cannot be played: %s\n", path, SDL_GetError());
     } else {
-        voice.frames = (int16_t *)frames;
-        voice.count = bytes / 4;
+        if (rate != 0) {
+            voice = filtered((const int16_t *)frames, bytes / 2, rate);
+            SDL_free(frames);
+        } else {
+            voice.frames = (int16_t *)frames;
+            voice.count = bytes / 4;
+        }
         fprintf(stderr, "[voices] message %d, page %d: %.1f s\n", message, page, (double)voice.count / VOICE_RATE);
     }
     SDL_free(data);
@@ -156,6 +178,10 @@ void port_voice_set_volume(float gain) {
     voice_gain = gain <= 0.0f ? 0 : gain >= 1.0f ? 0x10000 : (int32_t)(gain * 65536.0f + 0.5f);
 }
 
+void port_voice_set_filter(int filter) {
+    voice_filter = filter;
+}
+
 #else /* (built without SDL: no sound at all) */
 void port_voice_open(int message_id) {
     (void)message_id;
@@ -169,5 +195,8 @@ void port_voice_mix(int16_t *frames, int count) {
 }
 void port_voice_set_volume(float gain) {
     (void)gain;
+}
+void port_voice_set_filter(int filter) {
+    (void)filter;
 }
 #endif

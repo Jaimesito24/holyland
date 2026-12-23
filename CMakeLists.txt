@@ -267,6 +267,7 @@ add_library(kf4_port STATIC
     port/audio/libsd_irx.c
     port/audio/output.c
     port/audio/voices.c
+    port/audio/voice_filter.c
     port/audio/fsiopsnd.c
     port/audio/modmidi.c
     port/audio/modhsyn.c
@@ -1451,6 +1452,17 @@ add_executable(game_options_test tests/game_options_test.c port/platform/game_op
 target_include_directories(game_options_test PRIVATE port/include third_party/cjson)
 if(KF4_TESTS)
     add_test(NAME game_options COMMAND game_options_test)
+endif()
+
+# The conversations' voices as the PS2 would play them (port/audio/voice_filter.c)
+add_executable(voice_filter_test tests/voice_filter_test.c port/audio/voice_filter.c)
+target_include_directories(voice_filter_test PRIVATE port/include port/audio)
+target_link_libraries(voice_filter_test PRIVATE ico_audio)
+if(UNIX AND NOT APPLE)
+    target_link_libraries(voice_filter_test PRIVATE m)
+endif()
+if(KF4_TESTS)
+    add_test(NAME voice_filter COMMAND voice_filter_test)
 endif()
 
 # The first-start setup (port/ui/setup_model.hpp, setup_pages.hpp): its pages, cards, presets, Cancel and Skip, on
